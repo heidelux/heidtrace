@@ -98,6 +98,9 @@ if ! grep -q '^ready:' "$OUT/probe.log" 2>/dev/null; then
   exit 1
 fi
 grep -E '^(ready|skip)' "$OUT/probe.log"
+if [ "$PROBE" = host-events ]; then
+  echo "live view: python $ROOT/tools/top.py $OUT/probe.out"
+fi
 
 # libcuda is preloaded together with the agent. PyTorch normally opens
 # libcuda later with dlopen; preloading makes sure the library is already
