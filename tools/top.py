@@ -307,7 +307,9 @@ class State:
             self.htod_hist[cur.htod] += 1
             self.steps.append(cur)
             self.n_steps += 1
-            self.cur = Step(ts)
+            # The next step starts at its first event, so idle time between
+            # steps is not counted.
+            self.cur = None
             self.dtoh = 0
             self.sync_enter = None
 
@@ -378,14 +380,17 @@ def render(st, args, status, idle=0.0):
     lines = [paint(head.ljust(width)[:width], "bar"), ""]
 
     # ---- engine summary
-    recent = [s for s in st.steps if s.t_end >= st.now - st.window]
+    # Once clients connect, start-up steps (warm-up, compilation, graph
+    # capture) are left out of the summary.
+    recent = [s for s in st.steps if s.t_end >= st.now - st.window
+              and (st.t_serving is None or s.t_start >= st.t_serving)]
     durs = [(s.t_end - s.t_start) / 1e6 for s in recent]
     busy = sum(s.t_end - s.t_start for s in recent)
     wait = sum(s.wait for s in recent)
     usual = st.htod_hist.most_common(1)[0][0] if st.htod_hist else None
     p50 = pct(durs, 50)
     v = lambda x: Cell(x, "bold")
-    lines.append(title("ENGINE", f"last {win_s:g} s"))
+    lines.append(title("ENGINE", f"last {win_s:g} s" + ("" if st.t_serving else ", start-up (no client yet)")))
     lines += table([
         ["steps/s", v(fmt(len(recent) / win_s, ".0f")), "batch now", v(recent[-1].n if recent else "-"),
          "batch avg", v(fmt(avg([s.n for s in recent]), ".1f"))],
