@@ -1,6 +1,6 @@
 # Known issues
 
-Both issues were found with bpftime `cf91dcd` on a Tesla T4 with PyTorch
+All issues were found with bpftime `cf91dcd` on a Tesla T4 with PyTorch
 2.8.0+cu128 and vLLM 0.11.0.
 
 ## 1. `import torch` is about 80 times slower under the bpftime agent
@@ -48,5 +48,26 @@ The path is hard-coded and ignores `TMPDIR`. When `cuobjdump` is missing, the
 function returns early and the directory is never removed. One vLLM session
 left about 200 GB in `/tmp`.
 
-Host-side uprobes do not need PTX, so `probes/launch-count/run.sh` sets
+Host-side uprobes do not need PTX, so `scripts/run.sh` sets
 `BPFTIME_CUDA_DISABLE_CUOBJDUMP=1`, which skips the copy entirely.
+
+## 3. uprobes on the system libc never fire under the agent
+
+The first version of the T1 probe attached to `accept4`, `write`, `send`,
+`close`, and related calls in `/usr/lib/x86_64-linux-gnu/libc.so.6`. All
+attachments succeeded, but no event was ever recorded, not even from a small
+Python TCP server that calls `accept` and `write` directly. The libcuda
+uprobes in the same run worked. The bpftime `example/malloc` program, which
+probes `malloc` in `libc.so.6`, also counted nothing on this machine.
+
+Workaround: the vLLM API server runs on uvloop, which carries its own copy of
+libuv with exported symbols. `host-events` probes `uv_accept`,
+`uv_tcp_getpeername`, and `uv_close` there. Small writes in uvloop go straight
+to `write(2)` without passing through a libuv write call, so the data sends
+are taken from uvloop's `UVStream.write` (the Cython wrapper behind
+`transport.write`), keyed by the stream object that `uv_accept` stores in the
+handle. This ties the probe to the uvloop build, and the symbol name has to be
+checked when uvloop changes.
+
+Not yet understood: why the libc hooks do not trigger. It may be that the
+agent skips or cannot patch libc because it depends on libc itself.
