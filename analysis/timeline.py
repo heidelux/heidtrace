@@ -33,7 +33,7 @@ import json
 import os
 import statistics
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 
 SYNC_EXIT = {"event_sync_exit", "stream_sync_exit"}
 SYNC_ENTER = {"event_sync_enter", "stream_sync_enter"}
