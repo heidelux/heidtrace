@@ -111,7 +111,10 @@ While a host-events run is going, follow it from a second terminal:
 python tools/top.py out/graph/probe.out
 ```
 
-The view refreshes every second and has four parts:
+The view refreshes every second and shows four framed tables. In a terminal,
+new requests are green, requests that leave and long gaps are yellow, and a
+step whose connections differ from the GPU batch is red. Use `--ascii` when
+the terminal cannot draw box characters and `--no-color` to turn colors off.
 
 - **Engine**: steps per second, batch size, step time (p50, p99, max), the
   share of each step spent waiting for the GPU, and launches, graph replays,
