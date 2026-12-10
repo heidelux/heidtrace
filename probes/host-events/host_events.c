@@ -198,6 +198,9 @@ int main(int argc, char **argv)
 			fprintf(stderr, "ring buffer poll failed: %d\n", n);
 			break;
 		}
+		/* Write each batch out at once so tools/top.py can follow the file. */
+		if (n > 0)
+			fflush(stdout);
 	}
 	/* Drain what is left after the target exited. */
 	while (ring_buffer__consume(rb) > 0)
