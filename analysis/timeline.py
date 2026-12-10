@@ -93,10 +93,14 @@ def main(run):
     # ---- engine iterations in the serving window ------------------------
     eng = [e for e in events if e[1] == engine and t_ready <= e[0] <= t_end]
     iterations = []
-    cur = {"t_start": t_ready, "launch": 0, "launch_ex": 0, "graph_launch": 0,
+    cur = {"t_start": None, "launch": 0, "launch_ex": 0, "graph_launch": 0,
            "htod_bytes": 0, "htod_calls": 0, "dtoh_bytes": 0, "sync_enter": None,
            "kernels": Counter(), "unnamed": 0}
     for ts, pid, ev, a0, a1, a2, a3, s in eng:
+        # A step starts at its first event, so idle time between steps is
+        # not counted in its duration.
+        if cur["t_start"] is None:
+            cur["t_start"] = ts
         if ev in ("launch", "launch_ex"):
             cur[ev] += 1
             if a0 in names:
@@ -115,7 +119,7 @@ def main(run):
         elif ev in SYNC_EXIT and cur["dtoh_bytes"] and cur["sync_enter"]:
             cur["t_end"] = ts
             iterations.append(cur)
-            cur = {"t_start": ts, "launch": 0, "launch_ex": 0, "graph_launch": 0,
+            cur = {"t_start": None, "launch": 0, "launch_ex": 0, "graph_launch": 0,
                    "htod_bytes": 0, "htod_calls": 0, "dtoh_bytes": 0, "sync_enter": None,
                    "kernels": Counter(), "unnamed": 0}
     for i, it in enumerate(iterations):
