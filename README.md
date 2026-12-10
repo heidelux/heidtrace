@@ -23,6 +23,7 @@ scripts/run.sh            runs one probe around one command, with the safety che
 workloads/launch_mix.py   known mix of eager launches and graph replays
 workloads/vllm_session.py starts vLLM and sends a fixed set of streaming requests
 analysis/timeline.py      turns a host-events run into per-iteration and per-request tables
+tools/top.py              live terminal view of a running host-events trace
 tools/startup_split.py    times the start-up steps that the agent slows down
 docs/                     event format and known issues
 ```
@@ -101,6 +102,35 @@ python analysis/timeline.py out/graph
 only, so the client itself is not traced. Each run writes `probe.out`,
 `probe.log`, and `target.log`. The analysis writes `iterations.csv`,
 `requests.csv`, and `report.md` to `out/graph/analysis/`.
+
+## Live view
+
+While a host-events run is going, follow it from a second terminal:
+
+```bash
+python tools/top.py out/graph/probe.out
+```
+
+The view refreshes every second and has four parts:
+
+- **Engine**: steps per second, batch size, step time (p50, p99, max), the
+  share of each step spent waiting for the GPU, and launches, graph replays,
+  and input copies per step.
+- **Recent steps**: one row per step with its batch size on the GPU side, the
+  number of connections that got data after it, and notes when requests
+  join or leave the batch.
+- **Connections**: every open connection with its chunks, time to the first
+  chunk, chunk rate, and the longest gap between two chunks. A long gap
+  shows a request that waited behind another request's prefill.
+- **Kernels outside CUDA graphs**: the most launched kernels in the last
+  second.
+
+A finished run can be played back in its own time, which is useful for demos
+because it skips the slow start-up:
+
+```bash
+python tools/top.py out/graph/probe.out --replay --speed 0.5
+```
 
 ## Using it on a shared machine
 
