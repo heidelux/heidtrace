@@ -1,0 +1,18 @@
+# Build products
+.output/
+probes/launch-count/launch_count
+*.o
+*.a
+*.so
+
+# Run output and large traces
+out/
+runs/
+*.log
+*.trace
+*.jsonl
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
