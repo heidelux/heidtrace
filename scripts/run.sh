@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# Count CUDA launch calls of one command with bpftime host-side uprobes.
+# Run one command under a heidtrace probe.
 #
 # Usage:
 #   export BPFTIME_SRC=/path/to/bpftime        # source tree with a build/ directory
 #   export CUDA_VISIBLE_DEVICES=1               # exactly one GPU
-#   bash probes/launch-count/run.sh <output-dir> -- <command> [args...]
+#   bash scripts/run.sh <probe> <output-dir> -- <command> [args...]
+#
+# <probe> is a directory under probes/ (launch-count or host-events).
 #
 # On a shared machine, set HEIDTRACE_ALLOWED_GPUS (for example "1 2") so the
 # script refuses any other GPU.
 #
-# For a wrapper script that starts the traced program itself (for example a
-# script that starts a vLLM server), set TARGET_SETS_PRELOAD=1. The script then
-# receives BPFTIME_PRELOAD and applies it only to the traced program.
+# For a wrapper that starts the traced program itself (for example
+# workloads/vllm_session.py, which starts vLLM), set TARGET_SETS_PRELOAD=1.
+# The wrapper then receives BPFTIME_PRELOAD and applies it only to the
+# program it wants traced. A shell with the agent loaded can hang on fork.
 #
 # Output in <output-dir>:
-#   probe.csv   pid,function,calls
+#   probe.out   what the loader prints (counts or events, see the probe README)
 #   probe.log   attach messages from the loader
 #   target.log  output of the traced command
 #
@@ -22,15 +25,26 @@
 
 set -u
 
-HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BPFTIME_SRC=${BPFTIME_SRC:-$HOME/bpftime}
 BUILD=${BPFTIME_BUILD:-$BPFTIME_SRC/build}
 LIBCUDA=${LIBCUDA:-$(readlink -f /usr/lib/x86_64-linux-gnu/libcuda.so.1)}
-LIBCUDART=${LIBCUDART:-}   # optional, for example the libcudart.so.12 used by PyTorch
+LIBCUDART=${LIBCUDART:-}   # optional for launch-count, for example the libcudart.so.12 used by PyTorch
 
-[ $# -ge 3 ] && [ "$2" = "--" ] || { echo "usage: $0 <output-dir> -- <command> [args...]"; exit 2; }
-OUT=$1
-shift 2
+[ $# -ge 4 ] && [ "$3" = "--" ] || { echo "usage: $0 <probe> <output-dir> -- <command> [args...]"; exit 2; }
+PROBE=$1
+OUT=$2
+shift 3
+
+case "$PROBE" in
+  launch-count) LOADER=$ROOT/probes/launch-count/launch_count; LOADER_ARGS=("$LIBCUDA" ${LIBCUDART:+"$LIBCUDART"}) ;;
+  host-events)
+    LOADER=$ROOT/probes/host-events/host_events
+    # The libuv copy inside uvloop, used by the vLLM API server (T1).
+    UVLOOP_SO=${UVLOOP_SO:-$(python -c "import glob, os, uvloop; print(glob.glob(os.path.dirname(uvloop.__file__) + '/loop*.so')[0])" 2>/dev/null)}
+    LOADER_ARGS=("$LIBCUDA" "${UVLOOP_SO:-}") ;;
+  *) echo "STOP: unknown probe '$PROBE' (launch-count or host-events)"; exit 2 ;;
+esac
 
 case "${CUDA_VISIBLE_DEVICES:-}" in
   ''|*,*) echo "STOP: set CUDA_VISIBLE_DEVICES to exactly one GPU"; exit 2 ;;
@@ -44,14 +58,14 @@ fi
 
 SERVER_SO=$BUILD/runtime/syscall-server/libbpftime-syscall-server.so
 AGENT_SO=$BUILD/runtime/agent/libbpftime-agent.so
-for f in "$SERVER_SO" "$AGENT_SO" "$HERE/launch_count"; do
-  [ -f "$f" ] || { echo "STOP: missing $f"; exit 2; }
+for f in "$SERVER_SO" "$AGENT_SO" "$LOADER"; do
+  [ -f "$f" ] || { echo "STOP: missing $f (build bpftime and run make in probes/$PROBE)"; exit 2; }
 done
 
 mkdir -p "$OUT"
 
 # A per-user shared-memory name so this run never touches another user's bpftime.
-export BPFTIME_GLOBAL_SHM_NAME=bpftime_maps_shm_${USER}_launch_count
+export BPFTIME_GLOBAL_SHM_NAME=bpftime_maps_shm_${USER}_${PROBE//-/_}
 export BPFTIME_SHM_MEMORY_MB=${BPFTIME_SHM_MEMORY_MB:-256}
 export SPDLOG_LEVEL=${SPDLOG_LEVEL:-warn}
 export LD_LIBRARY_PATH="$BUILD/attach/text_segment_transformer${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -62,8 +76,7 @@ export LD_LIBRARY_PATH="$BUILD/attach/text_segment_transformer${LD_LIBRARY_PATH:
 export BPFTIME_CUDA_DISABLE_CUOBJDUMP=${BPFTIME_CUDA_DISABLE_CUOBJDUMP:-1}
 tmp_before=$(find /tmp -maxdepth 1 -name 'bpftime-fatbin-work.*' -user "$USER" 2>/dev/null | wc -l)
 
-LD_PRELOAD="$SERVER_SO" "$HERE/launch_count" "$LIBCUDA" $LIBCUDART \
-  >"$OUT/probe.csv" 2>"$OUT/probe.log" &
+LD_PRELOAD="$SERVER_SO" "$LOADER" "${LOADER_ARGS[@]}" >"$OUT/probe.out" 2>"$OUT/probe.log" &
 probe_pid=$!
 
 stop_probe() {
@@ -74,7 +87,7 @@ stop_probe() {
 }
 trap stop_probe EXIT
 
-for _ in $(seq 1 20); do
+for _ in $(seq 1 40); do
   grep -q '^ready:' "$OUT/probe.log" 2>/dev/null && break
   kill -0 "$probe_pid" 2>/dev/null || break
   sleep 0.5
@@ -84,15 +97,13 @@ if ! grep -q '^ready:' "$OUT/probe.log" 2>/dev/null; then
   cat "$OUT/probe.log"
   exit 1
 fi
-cat "$OUT/probe.log"
+grep -E '^(ready|skip)' "$OUT/probe.log"
 
 # libcuda is preloaded together with the agent. PyTorch normally opens
 # libcuda later with dlopen; preloading makes sure the library is already
 # mapped when the agent installs the uprobes.
 export BPFTIME_PRELOAD="$AGENT_SO:$LIBCUDA"
 if [ "${TARGET_SETS_PRELOAD:-0}" = "1" ]; then
-  # The target script applies BPFTIME_PRELOAD only to the process it wants
-  # traced. A shell with the agent loaded can hang when it forks.
   "$@" >"$OUT/target.log" 2>&1
 else
   LD_PRELOAD="$BPFTIME_PRELOAD" "$@" >"$OUT/target.log" 2>&1
@@ -107,6 +118,7 @@ tmp_after=$(find /tmp -maxdepth 1 -name 'bpftime-fatbin-work.*' -user "$USER" 2>
 if [ "$tmp_after" -gt "$tmp_before" ]; then
   echo "WARNING: $((tmp_after - tmp_before)) new /tmp/bpftime-fatbin-work.* directories; remove them"
 fi
-echo "--- probe.csv"
-cat "$OUT/probe.csv"
+if ls /dev/shm 2>/dev/null | grep -q "^${BPFTIME_GLOBAL_SHM_NAME}$"; then
+  echo "WARNING: /dev/shm/$BPFTIME_GLOBAL_SHM_NAME is still there"
+fi
 exit "$target_rc"
