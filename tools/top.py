@@ -18,7 +18,8 @@ second terminal. The view refreshes every --interval seconds and shows:
 
 --replay plays a finished file in its own time. Start-up is skipped until the
 first client connection, then events are paced by their timestamps. --plain
-prints frames one after another instead of redrawing the screen.
+prints frames one after another instead of redrawing the screen, without
+colors. --ascii draws the tables with ASCII characters.
 
 Only the standard library is used. c++filt is used for kernel names when it is
 installed.
@@ -54,14 +55,59 @@ def fmt(value, spec, empty="-"):
     return empty if value is None else format(value, spec)
 
 
-def table(rows, headers, aligns):
-    """Format rows as aligned columns. aligns holds '<' or '>' per column."""
-    cells = [[str(h) for h in headers]] + [[str(c) for c in r] for r in rows]
-    widths = [max(len(r[i]) for r in cells) for i in range(len(headers))]
-    out = []
-    for r in cells:
-        out.append("  " + "  ".join(format(c, f"{a}{w}") for c, a, w in zip(r, aligns, widths)).rstrip())
+STYLES = {"bold": "1", "dim": "2", "green": "32", "yellow": "33", "red": "31",
+          "title": "1;36", "head": "1", "bar": "7"}
+BOX_UNICODE = "┌┬┐├┼┤└┴┘─│"
+BOX_ASCII = "+++++++++-|"
+LOOK = {"color": False, "box": BOX_UNICODE}
+
+
+class Cell:
+    """A table cell with an optional style from STYLES."""
+
+    __slots__ = ("text", "style")
+
+    def __init__(self, text, style=None):
+        self.text = str(text)
+        self.style = style
+
+
+def paint(text, style):
+    if not LOOK["color"] or not style:
+        return text
+    return f"\x1b[{STYLES[style]}m{text}\x1b[0m"
+
+
+def table(rows, headers=None, aligns=None):
+    """Format rows as a framed table. aligns holds '<' or '>' per column."""
+    b = LOOK["box"]
+    rows = [[c if isinstance(c, Cell) else Cell(c) for c in r] for r in rows]
+    ncol = len(headers) if headers else len(rows[0])
+    aligns = aligns or ["<"] * ncol
+    widths = [len(h) for h in headers] if headers else [0] * ncol
+    for r in rows:
+        for i, c in enumerate(r):
+            widths[i] = max(widths[i], len(c.text))
+
+    def rule(left, mid, right):
+        return b[left] + b[mid].join(b[9] * (w + 2) for w in widths) + b[right]
+
+    def line(cells, style=None):
+        parts = [" " + paint(format(c.text, f"{a}{w}"), style or c.style) + " "
+                 for c, a, w in zip(cells, aligns, widths)]
+        return b[10] + b[10].join(parts) + b[10]
+
+    out = [rule(0, 1, 2)]
+    if headers:
+        out.append(line([Cell(h) for h in headers], "head"))
+        out.append(rule(3, 4, 5))
+    out += [line(r) for r in rows]
+    out.append(rule(6, 7, 8))
     return out
+
+
+def title(name, detail=""):
+    return paint(name, "title") + (" " + paint(detail, "dim") if detail else "")
 
 
 class Names:
@@ -318,35 +364,42 @@ def render(st, args, status, idle=0.0):
     win_s = st.window / 1e9
     t0 = st.t_serving or st.t_first_event or 0
     rel = lambda ts: (ts - t0) / 1e9
-    lines = []
+    avg = lambda xs: sum(xs) / len(xs) if xs else None
+    run = os.path.basename(os.path.dirname(os.path.abspath(args.file))) or args.file
+    rate = 0 if idle > win_s else len(st.event_times) / win_s
 
-    head = (f"heidtrace top   {os.path.basename(os.path.dirname(os.path.abspath(args.file))) or args.file}"
-            f"   engine {st.engine or '-'}   api {st.api or '-'}   "
-            f"events {st.n_events:,} ({0 if idle > win_s else len(st.event_times) / win_s:,.0f}/s)   {status}")
-    lines += [head, ""]
+    # Rows left for the two growing tables after the fixed parts of the frame.
+    room = max(6, height - 1 - 33)
+    n_steps = max(3, min(8, room // 2))
+    max_conn = max(3, room - n_steps)
 
-    # engine summary
+    head = (f" heidtrace top | {run} | engine pid {st.engine or '-'} | api pid {st.api or '-'} | "
+            f"{st.n_events:,} events, {rate:,.0f}/s | {status} ")
+    lines = [paint(head.ljust(width)[:width], "bar"), ""]
+
+    # ---- engine summary
     recent = [s for s in st.steps if s.t_end >= st.now - st.window]
     durs = [(s.t_end - s.t_start) / 1e6 for s in recent]
     busy = sum(s.t_end - s.t_start for s in recent)
     wait = sum(s.wait for s in recent)
     usual = st.htod_hist.most_common(1)[0][0] if st.htod_hist else None
-    avg = lambda xs: sum(xs) / len(xs) if xs else None
-    lines.append(f"ENGINE  last {win_s:g} s")
+    p50 = pct(durs, 50)
+    v = lambda x: Cell(x, "bold")
+    lines.append(title("ENGINE", f"last {win_s:g} s"))
     lines += table([
-        ["steps/s", fmt(len(recent) / win_s, ".0f"), "batch now", recent[-1].n if recent else "-",
-         "batch avg", fmt(avg([s.n for s in recent]), ".1f")],
-        ["step ms p50", fmt(pct(durs, 50), ".1f"), "p99", fmt(pct(durs, 99), ".1f"),
-         "max", fmt(max(durs) if durs else None, ".1f")],
-        ["GPU wait", f"{100 * wait / busy:.0f}% of step" if busy else "-", "launches/step",
-         fmt(avg([s.launch for s in recent]), ".0f"), "graphs/step", fmt(avg([s.graph for s in recent]), ".1f")],
-        ["H2D copies/step", fmt(avg([s.htod for s in recent]), ".1f"), "plain step", fmt(usual, "d"),
-         "steps total", f"{st.n_steps:,}"],
-    ], ["", "", "", "", "", ""], ["<", ">", "<", ">", "<", ">"])[1:]
+        ["steps/s", v(fmt(len(recent) / win_s, ".0f")), "batch now", v(recent[-1].n if recent else "-"),
+         "batch avg", v(fmt(avg([s.n for s in recent]), ".1f"))],
+        ["step ms p50", v(fmt(p50, ".1f")), "step ms p99", v(fmt(pct(durs, 99), ".1f")),
+         "step ms max", v(fmt(max(durs) if durs else None, ".1f"))],
+        ["GPU wait", v(f"{100 * wait / busy:.0f}%" if busy else "-"),
+         "launches/step", v(fmt(avg([s.launch for s in recent]), ".0f")),
+         "graphs/step", v(fmt(avg([s.graph for s in recent]), ".1f"))],
+        ["H2D/step", v(fmt(avg([s.htod for s in recent]), ".1f")), "H2D plain step", v(fmt(usual, "d")),
+         "steps total", v(f"{st.n_steps:,}")],
+    ], aligns=["<", ">", "<", ">", "<", ">"])
     lines.append("")
 
-    # recent steps
-    n_steps = max(3, min(10, height - 32))
+    # ---- recent steps
     rows = []
     prev_n = None
     steps = list(st.steps)[-(n_steps + 1):]
@@ -354,62 +407,62 @@ def render(st, args, status, idle=0.0):
         if i == 0 and len(steps) > n_steps:
             prev_n = s.n
             continue
-        note = []
+        note, style = [], "dim"
         if usual is not None and s.htod > usual:
             if s.joined:
                 note.append(f"+{s.joined} joined")
+                style = "green"
             if prev_n is not None and s.n < prev_n:
                 note.append(f"-{prev_n - s.n} left")
+                style = "green" if s.joined else "yellow"
             if not note:
                 note.append("batch changed")
         if s.graph > 1:
             note.append("piecewise graphs")
         latest = i == len(steps) - 1  # its data may not have been sent yet
-        mismatch = "" if latest or len(s.ports) == s.n else " *"
-        rows.append([f"{st.n_steps - len(steps) + i}", f"{rel(s.t_end):.2f}",
-                     f"{(s.t_end - s.t_start) / 1e6:.1f}", f"{s.wait / 1e6:.1f}", s.n,
-                     f"{len(s.ports)}{mismatch}", s.launch, s.graph, s.htod, ", ".join(note)])
+        conns = Cell(len(s.ports)) if latest or len(s.ports) == s.n else Cell(f"{len(s.ports)} *", "red")
+        dur = (s.t_end - s.t_start) / 1e6
+        rows.append([st.n_steps - len(steps) + i, f"{rel(s.t_end):.2f}",
+                     Cell(f"{dur:.1f}", "yellow" if p50 and dur > 2 * p50 else None),
+                     f"{s.wait / 1e6:.1f}", Cell(s.n, "bold"), conns, s.launch, s.graph, s.htod,
+                     Cell(", ".join(note)[:32], style)])
         prev_n = s.n
-    lines.append("RECENT STEPS  (* = connections that got data differ from the GPU batch)")
-    lines += table(rows, ["step", "t s", "ms", "wait ms", "batch", "conns", "launch", "graph", "H2D", "note"],
+    lines.append(title("RECENT STEPS", "batch = sequences on the GPU, conns = connections that got data after the step"))
+    lines += table(rows, ["step", "t (s)", "ms", "wait ms", "batch", "conns", "launch", "graph", "H2D", "note"],
                    [">", ">", ">", ">", ">", ">", ">", ">", ">", "<"])
     lines.append("")
 
-    # connections
+    # ---- connections
     show = list(st.by_handle.values())
     show += [c for c in st.closed if c.t_close >= st.now - 5_000_000_000]
     show.sort(key=lambda c: c.t_accept)
-    max_conn = max(3, height - len(lines) - 12)
     rows = []
     for c in show[-max_conn:]:
-        chunks = max(0, c.sends - 1)
-        rows.append([c.port or "-", "open" if c.t_close is None else "closed",
-                     f"{((c.t_close or st.now) - c.t_accept) / 1e9:.2f}", chunks,
+        is_open = c.t_close is None
+        gap_ms = c.max_gap / 1e6 if c.max_gap else None
+        rows.append([c.port or "-", Cell("open", "green") if is_open else Cell("closed", "dim"),
+                     f"{((c.t_close or st.now) - c.t_accept) / 1e9:.2f}", max(0, c.sends - 1),
                      fmt((c.t_first - c.t_accept) / 1e6 if c.t_first else None, ".0f"),
-                     f"{len(c.recent) / win_s:.0f}" if c.t_close is None else "-",
-                     fmt((st.now - c.t_last) / 1e6 if c.t_last and c.t_close is None else None, ".0f"),
-                     fmt(c.max_gap / 1e6 if c.max_gap else None, ".0f")])
-    lines.append(f"CONNECTIONS  {len(st.by_handle)} open, {st.n_conns} accepted"
-                 + (f", showing last {max_conn}" if len(show) > max_conn else ""))
-    if rows:
-        lines += table(rows, ["port", "state", "age s", "chunks", "first ms", "chunks/s", "since last ms",
-                              "max gap ms"], [">", "<", ">", ">", ">", ">", ">", ">"])
-    else:
-        lines.append("  no client connection yet")
+                     f"{len(c.recent) / win_s:.0f}" if is_open else "-",
+                     fmt((st.now - c.t_last) / 1e6 if c.t_last and is_open else None, ".0f"),
+                     Cell(fmt(gap_ms, ".0f"), "yellow" if gap_ms and p50 and gap_ms > 2 * p50 else None)])
+    detail = f"{len(st.by_handle)} open, {st.n_conns} accepted"
+    if len(show) > max_conn:
+        detail += f", last {max_conn} shown"
+    lines.append(title("CONNECTIONS", detail))
+    lines += table(rows, ["port", "state", "age (s)", "chunks", "first ms", "chunks/s", "since last ms",
+                          "max gap ms"], [">", "<", ">", ">", ">", ">", ">", ">"])
     lines.append("")
 
-    # kernels outside graphs
+    # ---- kernels outside graphs
     counts = Counter(h for _, h in st.recent_launches)
-    top = counts.most_common(6)
+    top = counts.most_common(5)
     names = st.names.resolve([h for h, _ in top])
-    lines.append(f"KERNELS OUTSIDE CUDA GRAPHS  last {win_s:g} s, {sum(counts.values()):,} launches")
-    if top:
-        name_w = max(20, width - 14)
-        lines += table([[n, names[h][:name_w]] for h, n in top], ["count", "kernel"], [">", "<"])
-    else:
-        lines.append("  none")
+    name_w = max(20, width - 16)
+    lines.append(title("KERNELS OUTSIDE CUDA GRAPHS", f"last {win_s:g} s, {sum(counts.values()):,} launches"))
+    lines += table([[n, names[h][:name_w]] for h, n in top], ["count", "kernel"], [">", "<"])
 
-    return "\n".join(line[:width] for line in lines[: max(height - 1, 10)])
+    return "\n".join(lines[: max(height - 1, 10)])
 
 
 # ------------------------------------------------------------------- main --
@@ -450,10 +503,14 @@ def main():
     ap.add_argument("--replay", action="store_true", help="play a finished file in its own time")
     ap.add_argument("--speed", type=float, default=1.0, help="replay speed factor")
     ap.add_argument("--plain", action="store_true", help="print frames instead of redrawing")
+    ap.add_argument("--ascii", action="store_true", help="draw tables with ASCII characters")
+    ap.add_argument("--no-color", action="store_true", help="do not use colors")
     args = ap.parse_args()
 
     st = State(int(args.window * 1e9))
     tty = sys.stdout.isatty() and not args.plain
+    LOOK["color"] = tty and not args.no_color
+    LOOK["box"] = BOX_ASCII if args.ascii else BOX_UNICODE
     f = open_wait(args.file)
     carry = ""
     last_render = 0.0
