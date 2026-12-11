@@ -12,7 +12,7 @@
 # script refuses any other GPU.
 #
 # For a wrapper that starts the traced program itself (for example
-# workloads/vllm_session.py, which starts vLLM), set TARGET_SETS_PRELOAD=1.
+# heidtrace session, which starts vLLM), set TARGET_SETS_PRELOAD=1.
 # The wrapper then receives BPFTIME_PRELOAD and applies it only to the
 # program it wants traced. A shell with the agent loaded can hang on fork.
 #
