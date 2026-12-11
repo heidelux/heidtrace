@@ -113,7 +113,7 @@ mod sys {
     }
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     sys::monotonic_ns()
 }
 
@@ -132,25 +132,29 @@ fn sleep_or_stop(d: Duration) -> Result<(), String> {
 // ------------------------------------------------------------------ HTTP --
 
 #[derive(Default)]
-struct Record {
-    id: String,
-    max_tokens: u32,
-    chunks_ns: Vec<u64>,
-    t_start_ns: u64,
-    local_port: Option<u16>,
+pub struct Record {
+    pub id: String,
+    pub max_tokens: u32,
+    pub chunks_ns: Vec<u64>,
+    pub t_start_ns: u64,
+    pub local_port: Option<u16>,
     t_connected_ns: Option<u64>,
     t_sent_ns: Option<u64>,
-    http_status: Option<u32>,
+    pub http_status: Option<u32>,
     server_id: Option<String>,
-    completion_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
     prompt_tokens: Option<i64>,
     t_done_ns: Option<u64>,
     content_chunks: Option<u32>,
     t_closed_ns: Option<u64>,
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
 impl Record {
+    pub fn new(id: String, max_tokens: u32) -> Self {
+        Record { id, max_tokens, t_start_ns: now(), ..Default::default() }
+    }
+
     fn ok(&self) -> bool {
         self.http_status == Some(200) && self.error.is_none()
     }
@@ -223,9 +227,11 @@ fn health(port: u16) -> bool {
 }
 
 /// Server-sent events: collects lines and handles every complete `data:` line.
-struct Sse {
+pub struct Sse {
     buf: Vec<u8>,
     content: u32,
+    /// Text of content chunks that arrived since the caller last took them.
+    pub pieces: Vec<String>,
 }
 
 impl Sse {
@@ -249,24 +255,33 @@ impl Sse {
                 rec.completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64);
                 rec.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_i64);
             }
-            let has_content = msg
+            let text = msg
                 .get("choices")
                 .and_then(Value::as_array)
                 .and_then(|c| c.first())
                 .and_then(|c| c.get("delta"))
                 .and_then(|d| d.get("content"))
                 .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            if has_content {
+                .filter(|s| !s.is_empty());
+            if let Some(text) = text {
                 rec.chunks_ns.push(t);
                 self.content += 1;
+                self.pieces.push(text.to_string());
             }
         }
         false
     }
 }
 
-fn stream_request(rec: &mut Record, port: u16, model: &str, prompt: &str) -> Result<(), String> {
+/// Send one streaming chat request. `on_text` gets the receive time and the
+/// text of every content chunk as it arrives.
+pub fn stream_request(
+    rec: &mut Record,
+    port: u16,
+    model: &str,
+    prompt: &str,
+    on_text: &mut dyn FnMut(u64, &str),
+) -> Result<(), String> {
     let mut s = io(TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))))?;
     io(s.set_read_timeout(Some(Duration::from_secs(300))))?;
     rec.local_port = Some(io(s.local_addr())?.port());
@@ -289,7 +304,15 @@ fn stream_request(rec: &mut Record, port: u16, model: &str, prompt: &str) -> Res
     let mut r = BufReader::new(s);
     let (status, chunked) = read_head(&mut r)?;
     rec.http_status = Some(status);
-    let mut sse = Sse { buf: Vec::new(), content: 0 };
+    let mut sse = Sse { buf: Vec::new(), content: 0, pieces: Vec::new() };
+    let mut feed = |sse: &mut Sse, data: &[u8], rec: &mut Record| {
+        let t = now();
+        let done = sse.feed(data, t, rec);
+        for p in sse.pieces.drain(..) {
+            on_text(t, &p);
+        }
+        done
+    };
     if chunked {
         loop {
             let mut size = String::new();
@@ -303,7 +326,7 @@ fn stream_request(rec: &mut Record, port: u16, model: &str, prompt: &str) -> Res
             }
             let mut data = vec![0u8; size + 2]; // the chunk and its CRLF
             io(r.read_exact(&mut data))?;
-            if sse.feed(&data[..size], now(), rec) {
+            if feed(&mut sse, &data[..size], rec) {
                 break;
             }
         }
@@ -311,7 +334,7 @@ fn stream_request(rec: &mut Record, port: u16, model: &str, prompt: &str) -> Res
         let mut data = [0u8; 8192];
         loop {
             let n = io(r.read(&mut data))?;
-            if n == 0 || sse.feed(&data[..n], now(), rec) {
+            if n == 0 || feed(&mut sse, &data[..n], rec) {
                 break;
             }
         }
@@ -323,8 +346,8 @@ fn stream_request(rec: &mut Record, port: u16, model: &str, prompt: &str) -> Res
 }
 
 fn run_request(port: u16, model: &str, id: String, prompt: &str, max_tokens: u32) -> Record {
-    let mut rec = Record { id, max_tokens, t_start_ns: now(), ..Default::default() };
-    if let Err(e) = stream_request(&mut rec, port, model, prompt) {
+    let mut rec = Record::new(id, max_tokens);
+    if let Err(e) = stream_request(&mut rec, port, model, prompt, &mut |_, _| {}) {
         rec.error = Some(e); // keep going, the error is part of the record
     }
     rec
@@ -359,7 +382,7 @@ fn run_phase(
 
 // ------------------------------------------------------------------- vLLM --
 
-fn check_gpu() -> Result<(), String> {
+pub fn check_gpu() -> Result<(), String> {
     let gpu = std::env::var("CUDA_VISIBLE_DEVICES").unwrap_or_default();
     if gpu.is_empty() || gpu.contains(',') {
         return Err("STOP: set CUDA_VISIBLE_DEVICES to exactly one GPU".into());
@@ -371,15 +394,25 @@ fn check_gpu() -> Result<(), String> {
     Ok(())
 }
 
-fn start_vllm(o: &Options) -> Result<Child, String> {
+/// The settings shared by `session` and `serve`.
+pub struct Vllm<'a> {
+    pub out: &'a std::path::Path,
+    pub mode: &'a str,
+    pub model: &'a str,
+    pub port: u16,
+    pub start_timeout: u64,
+    pub args: &'a [String],
+}
+
+pub fn start_vllm(o: &Vllm) -> Result<Child, String> {
     let log = File::create(o.out.join("vllm.log")).map_err(|e| e.to_string())?;
     let mut cmd = Command::new("vllm");
-    cmd.args(["serve", &o.model, "--dtype", "half", "--max-model-len", "2048"])
+    cmd.args(["serve", o.model, "--dtype", "half", "--max-model-len", "2048"])
         .args(["--gpu-memory-utilization", "0.80", "--port", &o.port.to_string()]);
     if o.mode == "eager" {
         cmd.arg("--enforce-eager");
     }
-    cmd.args(&o.vllm_args);
+    cmd.args(o.args);
     if std::env::var_os("VLLM_NO_USAGE_STATS").is_none() {
         cmd.env("VLLM_NO_USAGE_STATS", "1");
     }
@@ -398,7 +431,7 @@ fn start_vllm(o: &Options) -> Result<Child, String> {
     cmd.spawn().map_err(|e| format!("cannot start vllm: {e}"))
 }
 
-fn wait_ready(o: &Options, child: &mut Child) -> Result<(), String> {
+pub fn wait_ready(o: &Vllm, child: &mut Child) -> Result<(), String> {
     let end = Instant::now() + Duration::from_secs(o.start_timeout);
     while Instant::now() < end {
         if let Ok(Some(status)) = child.try_wait() {
@@ -412,7 +445,7 @@ fn wait_ready(o: &Options, child: &mut Child) -> Result<(), String> {
     Err("vLLM did not become ready".into())
 }
 
-fn stop_vllm(child: &mut Child) {
+pub fn stop_vllm(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
         sys::kill_group(child.id(), sys::SIGINT);
         let end = Instant::now() + Duration::from_secs(60);
@@ -427,24 +460,45 @@ fn stop_vllm(child: &mut Child) {
     }
 }
 
-pub fn run(o: Options) -> Result<(), String> {
-    if o.mode != "graph" && o.mode != "eager" {
-        return Err(format!("--mode must be graph or eager, not {:?}", o.mode));
+pub fn check_mode(mode: &str) -> Result<(), String> {
+    if mode != "graph" && mode != "eager" {
+        return Err(format!("--mode must be graph or eager, not {mode:?}"));
     }
+    Ok(())
+}
+
+pub fn catch_signals() {
+    sys::catch_signals();
+}
+
+pub fn stopped() -> bool {
+    sys::stopped()
+}
+
+pub fn run(o: Options) -> Result<(), String> {
+    check_mode(&o.mode)?;
     check_gpu()?;
     fs::create_dir_all(&o.out).map_err(|e| format!("{}: {e}", o.out.display()))?;
     sys::catch_signals();
+    let v = Vllm {
+        out: &o.out,
+        mode: &o.mode,
+        model: &o.model,
+        port: o.port,
+        start_timeout: o.start_timeout,
+        args: &o.vllm_args,
+    };
 
     let mut marks: Vec<(&str, String)> = vec![("mode", quote(&o.mode)), ("model", quote(&o.model))];
     marks.push(("t_launch_ns", now().to_string()));
     let t_launch = Instant::now();
-    let mut child = start_vllm(&o)?;
+    let mut child = start_vllm(&v)?;
     marks.push(("vllm_pid", child.id().to_string()));
     let results = Arc::new(Mutex::new(Vec::new()));
     let model = Arc::new(o.model.clone());
 
     let outcome = (|| -> Result<(), String> {
-        wait_ready(&o, &mut child)?;
+        wait_ready(&v, &mut child)?;
         marks.push(("t_ready_ns", now().to_string()));
         println!("vLLM ready after {:.0} s", t_launch.elapsed().as_secs_f64());
 
@@ -493,7 +547,7 @@ pub fn run(o: Options) -> Result<(), String> {
     }
 }
 
-fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
+pub fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -504,7 +558,7 @@ mod tests {
     #[test]
     fn reads_a_stream() {
         let mut rec = Record::default();
-        let mut sse = Sse { buf: Vec::new(), content: 0 };
+        let mut sse = Sse { buf: Vec::new(), content: 0, pieces: Vec::new() };
         let body = concat!(
             "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":null}\n\n",
             "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"1\"}}],\"usage\":null}\n",
@@ -520,6 +574,7 @@ mod tests {
         assert_eq!(rec.completion_tokens, Some(1));
         assert_eq!(rec.server_id.as_deref(), Some("chatcmpl-1"));
         assert_eq!(rec.t_done_ns, Some(2));
+        assert_eq!(sse.pieces, vec!["1".to_string()]);
     }
 
     #[test]
