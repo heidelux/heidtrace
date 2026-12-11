@@ -110,7 +110,7 @@ tables afterwards:
 
 ```bash
 TARGET_SETS_PRELOAD=1 bash scripts/run.sh host-events out/graph -- \
-    python workloads/vllm_session.py --out out/graph/session --mode graph
+    heidtrace session --out out/graph/session --mode graph
 
 heidtrace top out/graph/probe.out          # second terminal, while it runs
 heidtrace timeline out/graph               # iterations.csv, requests.csv, report.md
@@ -157,17 +157,18 @@ python workloads/launch_mix.py --eager 100 --replays 50 --cupti
 probes/host-events/        eBPF probes and loader for T1 to T5
 probes/launch-count/       launch counter, checked against CUPTI
 probes/common.mk           shared build rules for the probes
-cli/                       heidtrace CLI in Rust: top and timeline
+cli/                       heidtrace CLI in Rust: session, top, and timeline
 scripts/run.sh             runs one probe around one command, with the safety checks
 scripts/build-cli.sh       builds the CLI as one static binary
-workloads/vllm_session.py  starts vLLM and sends a fixed set of streaming requests
 workloads/launch_mix.py    known mix of eager launches and graph replays
 tools/startup_split.py     times the start-up steps the bpftime agent slows down
 docs/                      event format and known issues
 ```
 
-The workloads stay in Python because they drive PyTorch and vLLM. The loader
-is C because it uses the libbpf skeleton that bpftime intercepts.
+The session client and the analysis are Rust. `launch_mix.py` and
+`startup_split.py` stay in Python because the Python code they run is what
+gets measured. The loader is C because it uses the libbpf skeleton that
+bpftime intercepts.
 
 ## Running on a shared GPU server
 
@@ -177,8 +178,8 @@ is C because it uses the libbpf skeleton that bpftime intercepts.
   so runs never touch another user's state.
 - `run.sh` sets `BPFTIME_CUDA_DISABLE_CUOBJDUMP=1` and warns if
   `/tmp/bpftime-fatbin-work.*` directories or shared memory are left behind.
-- `vllm_session.py` starts vLLM in its own process group and stops only that
-  group.
+- `heidtrace session` starts vLLM in its own process group and stops only
+  that group, also when the session is interrupted.
 - The CLI is one static binary. Copy it to a directory of your own and add
   that to `PATH` in your environment script.
 
