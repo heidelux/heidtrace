@@ -40,8 +40,14 @@ case "$PROBE" in
   launch-count) LOADER=$ROOT/probes/launch-count/launch_count; LOADER_ARGS=("$LIBCUDA" ${LIBCUDART:+"$LIBCUDART"}) ;;
   host-events)
     LOADER=$ROOT/probes/host-events/host_events
-    # The libuv copy inside uvloop, used by the vLLM API server (T1).
-    UVLOOP_SO=${UVLOOP_SO:-$(python -c "import glob, os, uvloop; print(glob.glob(os.path.dirname(uvloop.__file__) + '/loop*.so')[0])" 2>/dev/null)}
+    # The libuv copy inside uvloop, used by the vLLM API server (T1). It is
+    # looked up in the active virtualenv or conda/micromamba environment.
+    if [ -z "${UVLOOP_SO:-}" ]; then
+      for so in "${VIRTUAL_ENV:-${CONDA_PREFIX:-/nonexistent}}"/lib/python3*/site-packages/uvloop/loop*.so; do
+        [ -e "$so" ] && { UVLOOP_SO=$(readlink -f "$so"); break; }
+      done
+    fi
+    [ -n "${UVLOOP_SO:-}" ] || echo "warning: uvloop not found in the active environment, T1 is not traced (set UVLOOP_SO)"
     LOADER_ARGS=("$LIBCUDA" "${UVLOOP_SO:-}") ;;
   *) echo "STOP: unknown probe '$PROBE' (launch-count or host-events)"; exit 2 ;;
 esac
