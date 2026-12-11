@@ -13,7 +13,9 @@ use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self as term, Event as TermEvent, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self as term, Event as TermEvent, KeyCode, KeyEventKind, KeyModifiers,
+};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -117,7 +119,7 @@ impl Tracker {
         self.now = self.now.max(e.ts);
         self.t_first_event.get_or_insert(e.ts);
         self.event_times.push_back(e.ts);
-        if self.n_events % 4096 == 0 {
+        if self.n_events.is_multiple_of(4096) {
             self.trim();
         }
 
@@ -142,7 +144,10 @@ impl Tracker {
     fn feed_engine(&mut self, e: &Event) {
         // A step starts at its first event, so idle time between steps is not
         // counted.
-        let cur = self.cur.get_or_insert_with(|| Step { t_start: e.ts, ..Default::default() });
+        let cur = self.cur.get_or_insert_with(|| Step {
+            t_start: e.ts,
+            ..Default::default()
+        });
         match e.kind {
             Kind::Launch | Kind::LaunchEx => {
                 cur.launch += 1;
@@ -195,7 +200,9 @@ impl Tracker {
                 }
             }
             Kind::Send => {
-                let Some(&i) = self.by_obj.get(&e.a[0]) else { return };
+                let Some(&i) = self.by_obj.get(&e.a[0]) else {
+                    return;
+                };
                 let c = &mut self.conns[i];
                 c.sends += 1;
                 if c.sends == 1 {
@@ -266,11 +273,17 @@ struct Cell {
 }
 
 fn c(text: impl ToString) -> Cell {
-    Cell { text: text.to_string(), style: Style::new() }
+    Cell {
+        text: text.to_string(),
+        style: Style::new(),
+    }
 }
 
 fn cs(text: impl ToString, style: Style) -> Cell {
-    Cell { text: text.to_string(), style }
+    Cell {
+        text: text.to_string(),
+        style,
+    }
 }
 
 struct Look {
@@ -280,16 +293,26 @@ struct Look {
 impl Look {
     fn title(&self, name: &str, detail: &str) -> Line<'static> {
         Line::from(vec![
-            Span::styled(name.to_string(), Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                name.to_string(),
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ),
             Span::raw("  "),
             Span::styled(detail.to_string(), Style::new().fg(Color::DarkGray)),
         ])
     }
 
     /// A framed table. `right` says which columns are right-aligned.
-    fn grid(&self, rows: &[Vec<Cell>], headers: Option<&[&str]>, right: &[bool]) -> Vec<Line<'static>> {
+    fn grid(
+        &self,
+        rows: &[Vec<Cell>],
+        headers: Option<&[&str]>,
+        right: &[bool],
+    ) -> Vec<Line<'static>> {
         let b = self.bx;
-        let ncol = headers.map(|h| h.len()).unwrap_or_else(|| rows.first().map(Vec::len).unwrap_or(0));
+        let ncol = headers
+            .map(|h| h.len())
+            .unwrap_or_else(|| rows.first().map(Vec::len).unwrap_or(0));
         let mut w = vec![0usize; ncol];
         if let Some(h) = headers {
             for (i, x) in h.iter().enumerate() {
@@ -304,12 +327,19 @@ impl Look {
         let border = Style::new().fg(Color::DarkGray);
         let rule = |l: usize, m: usize, r: usize| {
             let parts: Vec<String> = w.iter().map(|wi| b[9].repeat(wi + 2)).collect();
-            Line::from(Span::styled(format!("{}{}{}", b[l], parts.join(b[m]), b[r]), border))
+            Line::from(Span::styled(
+                format!("{}{}{}", b[l], parts.join(b[m]), b[r]),
+                border,
+            ))
         };
         let line = |cells: Vec<(String, Style)>| {
             let mut spans = vec![Span::styled(b[10], border)];
             for (i, (text, style)) in cells.into_iter().enumerate() {
-                let padded = if right[i] { format!("{text:>0$}", w[i]) } else { format!("{text:<0$}", w[i]) };
+                let padded = if right[i] {
+                    format!("{text:>0$}", w[i])
+                } else {
+                    format!("{text:<0$}", w[i])
+                };
                 spans.push(Span::raw(" "));
                 spans.push(Span::styled(padded, style));
                 spans.push(Span::raw(" "));
@@ -325,7 +355,11 @@ impl Look {
             out.push(rule(3, 4, 5));
         }
         for r in rows {
-            out.push(line(r.iter().map(|cell| (cell.text.clone(), cell.style)).collect()));
+            out.push(line(
+                r.iter()
+                    .map(|cell| (cell.text.clone(), cell.style))
+                    .collect(),
+            ));
         }
         out.push(rule(6, 7, 8));
         out
@@ -352,14 +386,15 @@ fn avg(values: impl Iterator<Item = f64>) -> Option<f64> {
 }
 
 fn fmt(v: Option<f64>, digits: usize) -> String {
-    v.map(|x| format!("{x:.digits$}")).unwrap_or_else(|| "-".into())
+    v.map(|x| format!("{x:.digits$}"))
+        .unwrap_or_else(|| "-".into())
 }
 
 fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -384,10 +419,16 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
     let win_s = st.window as f64 / 1e9;
     let t0 = st.t_serving.or(st.t_first_event).unwrap_or(0);
     let rel = |ts: u64| (ts as f64 - t0 as f64) / 1e9;
-    let rate = if f.idle > win_s { 0.0 } else { st.event_times.len() as f64 / win_s };
+    let rate = if f.idle > win_s {
+        0.0
+    } else {
+        st.event_times.len() as f64 / win_s
+    };
 
     // Rows left for the two growing tables after the fixed parts of the frame.
-    let room = (f.height as usize).saturating_sub(1 + 33 + f.help.is_some() as usize).max(6);
+    let room = (f.height as usize)
+        .saturating_sub(1 + 33 + f.help.is_some() as usize)
+        .max(6);
     let n_steps = (room / 2).clamp(3, 8);
     let max_conn = room.saturating_sub(n_steps).max(3);
 
@@ -400,15 +441,26 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
     let head = format!(
         " heidtrace top | {} | engine {} | api {} | {} events ({}/s) | {} ",
         f.run,
-        st.engine.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
+        st.engine
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "-".into()),
         st.api.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
         thousands(st.n_events),
         thousands(rate.round() as u64),
         f.status
     );
-    let head: String = format!("{head:<width$}").chars().take(width.max(1)).collect();
+    let head: String = format!("{head:<width$}")
+        .chars()
+        .take(width.max(1))
+        .collect();
     let mut lines = vec![
-        Line::from(Span::styled(head, Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            head,
+            Style::new()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
         Line::raw(""),
     ];
 
@@ -419,15 +471,26 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
     let recent: Vec<&Step> = st
         .steps
         .iter()
-        .filter(|s| s.t_end >= edge && st.t_serving.map_or(true, |t| s.t_start >= t))
+        .filter(|s| s.t_end >= edge && st.t_serving.is_none_or(|t| s.t_start >= t))
         .collect();
-    let durs: Vec<f64> = recent.iter().map(|s| (s.t_end - s.t_start) as f64 / 1e6).collect();
+    let durs: Vec<f64> = recent
+        .iter()
+        .map(|s| (s.t_end - s.t_start) as f64 / 1e6)
+        .collect();
     let busy: u64 = recent.iter().map(|s| s.t_end - s.t_start).sum();
     let wait: u64 = recent.iter().map(|s| s.wait).sum();
-    let usual = st.htod_hist.iter().max_by_key(|(v, n)| (**n, std::cmp::Reverse(**v))).map(|(v, _)| *v);
+    let usual = st
+        .htod_hist
+        .iter()
+        .max_by_key(|(v, n)| (**n, std::cmp::Reverse(**v)))
+        .map(|(v, _)| *v);
     let p50 = pct(&durs, 50.0);
     let v = |s: String| cs(s, bold);
-    let detail = if st.t_serving.is_some() { format!("last {win_s} s") } else { format!("last {win_s} s, start-up (no client yet)") };
+    let detail = if st.t_serving.is_some() {
+        format!("last {win_s} s")
+    } else {
+        format!("last {win_s} s, start-up (no client yet)")
+    };
     lines.push(look.title("ENGINE", &detail));
     lines.extend(look.grid(
         &[
@@ -449,7 +512,11 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
             ],
             vec![
                 c("GPU wait"),
-                v(if busy > 0 { format!("{:.0}%", 100.0 * wait as f64 / busy as f64) } else { "-".into() }),
+                v(if busy > 0 {
+                    format!("{:.0}%", 100.0 * wait as f64 / busy as f64)
+                } else {
+                    "-".into()
+                }),
                 c("launches/step"),
                 v(fmt(avg(recent.iter().map(|s| s.launch as f64)), 0)),
                 c("graphs/step"),
@@ -512,7 +579,14 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
         rows.push(vec![
             c(index),
             c(format!("{:.2}", rel(s.t_end))),
-            cs(format!("{dur:.1}"), if p50.is_some_and(|p| dur > 2.0 * p) { yellow } else { Style::new() }),
+            cs(
+                format!("{dur:.1}"),
+                if p50.is_some_and(|p| dur > 2.0 * p) {
+                    yellow
+                } else {
+                    Style::new()
+                },
+            ),
             c(format!("{:.1}", s.wait as f64 / 1e6)),
             cs(s.n, bold),
             conns,
@@ -522,10 +596,15 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
             cs(note, style),
         ]);
     }
-    lines.push(look.title("RECENT STEPS", "batch = sequences on the GPU, conns = connections that got data after the step"));
+    lines.push(look.title(
+        "RECENT STEPS",
+        "batch = sequences on the GPU, conns = connections that got data after the step",
+    ));
     lines.extend(look.grid(
         &rows,
-        Some(&["step", "t (s)", "ms", "wait ms", "batch", "conns", "launch", "graph", "H2D", "note"]),
+        Some(&[
+            "step", "t (s)", "ms", "wait ms", "batch", "conns", "launch", "graph", "H2D", "note",
+        ]),
         &[true, true, true, true, true, true, true, true, true, false],
     ));
     lines.push(Line::raw(""));
@@ -533,7 +612,12 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
     // ---- connections
     let close_edge = st.now.saturating_sub(5_000_000_000);
     let mut show: Vec<usize> = st.by_handle.values().copied().collect();
-    show.extend(st.closed.iter().copied().filter(|&i| st.conns[i].t_close.is_some_and(|t| t >= close_edge)));
+    show.extend(
+        st.closed
+            .iter()
+            .copied()
+            .filter(|&i| st.conns[i].t_close.is_some_and(|t| t >= close_edge)),
+    );
     show.sort_by_key(|&i| st.conns[i].t_accept);
     show.dedup();
     let skip = show.len().saturating_sub(max_conn);
@@ -544,13 +628,40 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
         let gap_ms = (cn.max_gap > 0).then(|| cn.max_gap as f64 / 1e6);
         rows.push(vec![
             c(cn.port.map(|p| p.to_string()).unwrap_or_else(|| "-".into())),
-            if open { cs("open", green) } else { cs("closed", dim) },
-            c(format!("{:.2}", (cn.t_close.unwrap_or(st.now).saturating_sub(cn.t_accept)) as f64 / 1e9)),
+            if open {
+                cs("open", green)
+            } else {
+                cs("closed", dim)
+            },
+            c(format!(
+                "{:.2}",
+                (cn.t_close.unwrap_or(st.now).saturating_sub(cn.t_accept)) as f64 / 1e9
+            )),
             c(cn.sends.saturating_sub(1)),
-            c(fmt(cn.t_first.map(|t| t.saturating_sub(cn.t_accept) as f64 / 1e6), 0)),
-            c(if open { format!("{:.0}", cn.recent.len() as f64 / win_s) } else { "-".into() }),
-            c(fmt(cn.t_last.filter(|_| open).map(|t| st.now.saturating_sub(t) as f64 / 1e6), 0)),
-            cs(fmt(gap_ms, 0), if gap_ms.zip(p50).is_some_and(|(g, p)| g > 2.0 * p) { yellow } else { Style::new() }),
+            c(fmt(
+                cn.t_first
+                    .map(|t| t.saturating_sub(cn.t_accept) as f64 / 1e6),
+                0,
+            )),
+            c(if open {
+                format!("{:.0}", cn.recent.len() as f64 / win_s)
+            } else {
+                "-".into()
+            }),
+            c(fmt(
+                cn.t_last
+                    .filter(|_| open)
+                    .map(|t| st.now.saturating_sub(t) as f64 / 1e6),
+                0,
+            )),
+            cs(
+                fmt(gap_ms, 0),
+                if gap_ms.zip(p50).is_some_and(|(g, p)| g > 2.0 * p) {
+                    yellow
+                } else {
+                    Style::new()
+                },
+            ),
         ]);
     }
     let mut detail = format!("{} open, {} accepted", st.by_handle.len(), st.conns.len());
@@ -560,7 +671,16 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
     lines.push(look.title("CONNECTIONS", &detail));
     lines.extend(look.grid(
         &rows,
-        Some(&["port", "state", "age (s)", "chunks", "first ms", "chunks/s", "since last ms", "max gap ms"]),
+        Some(&[
+            "port",
+            "state",
+            "age (s)",
+            "chunks",
+            "first ms",
+            "chunks/s",
+            "since last ms",
+            "max gap ms",
+        ]),
         &[true, false, true, true, true, true, true, true],
     ));
     lines.push(Line::raw(""));
@@ -581,7 +701,10 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
         .zip(kernel_names)
         .map(|((_, n), name)| vec![c(n), c(name.chars().take(name_w).collect::<String>())])
         .collect();
-    lines.push(look.title("KERNELS OUTSIDE CUDA GRAPHS", &format!("last {win_s} s, {} launches", thousands(total))));
+    lines.push(look.title(
+        "KERNELS OUTSIDE CUDA GRAPHS",
+        &format!("last {win_s} s, {} launches", thousands(total)),
+    ));
     lines.extend(look.grid(&rows, Some(&["count", "kernel"]), &[true, false]));
 
     if let Some(help) = f.help {
@@ -691,12 +814,18 @@ fn follow(
     tty: bool,
 ) -> Result<(), String> {
     let color = opts.color.unwrap_or(tty);
-    let look = Look { bx: if opts.unicode { BOX_UNICODE } else { BOX_ASCII } };
+    let look = Look {
+        bx: if opts.unicode { BOX_UNICODE } else { BOX_ASCII },
+    };
     let run_name = opts
         .file
         .canonicalize()
         .ok()
-        .and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()))
+        .and_then(|p| {
+            p.parent()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|| opts.file.display().to_string());
     let interval = Duration::from_secs_f64(opts.interval.max(0.05));
     let help_replay = "q quit   p pause   + faster   - slower";
@@ -728,7 +857,8 @@ fn follow(
                         break;
                     }
                     let (bts, bwall) = *base.get_or_insert((e.ts, Instant::now()));
-                    let target = bwall + Duration::from_secs_f64(e.ts.saturating_sub(bts) as f64 / 1e9 / speed);
+                    let target = bwall
+                        + Duration::from_secs_f64(e.ts.saturating_sub(bts) as f64 / 1e9 / speed);
                     if target > Instant::now() {
                         pending = Some(e);
                         break;
@@ -779,29 +909,61 @@ fn follow(
             }
         } else {
             let idle = last_event.elapsed().as_secs_f64();
-            if idle < 2.0 { "LIVE".to_string() } else { format!("LIVE, no events for {idle:.0} s") }
+            if idle < 2.0 {
+                "LIVE".to_string()
+            } else {
+                format!("LIVE, no events for {idle:.0} s")
+            }
         };
-        let idle = if opts.replay { 0.0 } else { last_event.elapsed().as_secs_f64() };
-        let due = last_draw.map_or(true, |t| t.elapsed() >= interval) || just_finished;
+        let idle = if opts.replay {
+            0.0
+        } else {
+            last_event.elapsed().as_secs_f64()
+        };
+        let due = last_draw.is_none_or(|t| t.elapsed() >= interval) || just_finished;
         // Plain replay output starts when the first client connects.
         let wanted = tty || !opts.replay || st.t_serving.is_some();
         if due && wanted {
             last_draw = Some(Instant::now());
-            let help = if !tty { None } else if opts.replay { Some(help_replay) } else { Some(help_live) };
+            let help = if !tty {
+                None
+            } else if opts.replay {
+                Some(help_replay)
+            } else {
+                Some(help_live)
+            };
             if let Some(term) = terminal.as_deref_mut() {
                 term.draw(|frame| {
                     let area = frame.area();
-                    let f = Frame { run: &run_name, status, idle, width: area.width, height: area.height, help };
+                    let f = Frame {
+                        run: &run_name,
+                        status,
+                        idle,
+                        width: area.width,
+                        height: area.height,
+                        help,
+                    };
                     let lines = render(&mut st, &mut names, &look, &f);
                     frame.render_widget(Paragraph::new(lines), area);
                 })
                 .map_err(|e| e.to_string())?;
             } else {
                 let (w, h) = plain_size();
-                let f = Frame { run: &run_name, status, idle, width: w, height: h, help };
+                let f = Frame {
+                    run: &run_name,
+                    status,
+                    idle,
+                    width: w,
+                    height: h,
+                    help,
+                };
                 let lines = render(&mut st, &mut names, &look, &f);
                 let text = to_ansi(&lines, color) + &"-".repeat(40) + "\n";
-                if stdout.write_all(text.as_bytes()).and_then(|_| stdout.flush()).is_err() {
+                if stdout
+                    .write_all(text.as_bytes())
+                    .and_then(|_| stdout.flush())
+                    .is_err()
+                {
                     return Ok(()); // the reader went away
                 }
             }
@@ -812,17 +974,25 @@ fn follow(
 
         // ---- keys, or a short sleep while waiting for new data
         let waiting = eof || pending.is_some() || paused || finished;
-        let timeout = if waiting { Duration::from_millis(20) } else { Duration::ZERO };
+        let timeout = if waiting {
+            Duration::from_millis(20)
+        } else {
+            Duration::ZERO
+        };
         if tty {
             if term::poll(timeout).map_err(|e| e.to_string())? {
                 if let TermEvent::Key(k) = term::read().map_err(|e| e.to_string())? {
                     if k.kind != KeyEventKind::Press {
                         continue;
                     }
-                    let rebase = |base: &mut Option<(u64, Instant)>, now: u64| *base = Some((now, Instant::now()));
+                    let rebase = |base: &mut Option<(u64, Instant)>, now: u64| {
+                        *base = Some((now, Instant::now()))
+                    };
                     match k.code {
                         KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                            return Ok(())
+                        }
                         KeyCode::Char('p') | KeyCode::Char(' ') if opts.replay => {
                             paused = !paused;
                             rebase(&mut base, st.now);
@@ -858,7 +1028,9 @@ fn frames(opts: &Options, step: u64) -> Result<(), String> {
     let mut probe = Tracker::new(1);
     let mut names = Names::new();
     for line in BufReader::new(open()?).lines() {
-        let Some(e) = parse_line(&line.map_err(|e| e.to_string())?) else { continue };
+        let Some(e) = parse_line(&line.map_err(|e| e.to_string())?) else {
+            continue;
+        };
         if !names.observe(&e) {
             probe.feed(&e);
             if probe.t_serving.is_some() {
@@ -866,16 +1038,24 @@ fn frames(opts: &Options, step: u64) -> Result<(), String> {
             }
         }
     }
-    let Some(t_serving) = probe.t_serving else { return Err("no client connected in this trace".into()) };
+    let Some(t_serving) = probe.t_serving else {
+        return Err("no client connected in this trace".into());
+    };
     let begin = t_serving.saturating_sub(3_000_000_000);
     let file = open()?;
-    let look = Look { bx: if opts.unicode { BOX_UNICODE } else { BOX_ASCII } };
+    let look = Look {
+        bx: if opts.unicode { BOX_UNICODE } else { BOX_ASCII },
+    };
     let color = opts.color.unwrap_or(false);
     let run_name = opts
         .file
         .canonicalize()
         .ok()
-        .and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()))
+        .and_then(|p| {
+            p.parent()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|| opts.file.display().to_string());
     let (w, h) = plain_size();
     let mut st = Tracker::new((opts.window * 1e9) as u64);
@@ -884,15 +1064,27 @@ fn frames(opts: &Options, step: u64) -> Result<(), String> {
     let mut last_ts = 0u64;
     let mut out = io::BufWriter::new(io::stdout());
 
-    let mut emit = |st: &mut Tracker, names: &mut Names, t: u64, last_ts: u64| -> Result<(), String> {
-        st.now = st.now.max(t);
-        let idle = t.saturating_sub(last_ts) as f64 / 1e9;
-        let status = if idle < 2.0 { "LIVE".to_string() } else { format!("LIVE, no events for {idle:.0} s") };
-        let f = Frame { run: &run_name, status, idle, width: w, height: h, help: None };
-        let lines = render(st, names, &look, &f);
-        let text = format!("@frame {t}\n{}", to_ansi(&lines, color));
-        out.write_all(text.as_bytes()).map_err(|e| e.to_string())
-    };
+    let mut emit =
+        |st: &mut Tracker, names: &mut Names, t: u64, last_ts: u64| -> Result<(), String> {
+            st.now = st.now.max(t);
+            let idle = t.saturating_sub(last_ts) as f64 / 1e9;
+            let status = if idle < 2.0 {
+                "LIVE".to_string()
+            } else {
+                format!("LIVE, no events for {idle:.0} s")
+            };
+            let f = Frame {
+                run: &run_name,
+                status,
+                idle,
+                width: w,
+                height: h,
+                help: None,
+            };
+            let lines = render(st, names, &look, &f);
+            let text = format!("@frame {t}\n{}", to_ansi(&lines, color));
+            out.write_all(text.as_bytes()).map_err(|e| e.to_string())
+        };
 
     for line in BufReader::new(file).lines() {
         let line = line.map_err(|e| e.to_string())?;
@@ -917,6 +1109,11 @@ fn frames(opts: &Options, step: u64) -> Result<(), String> {
 }
 
 fn plain_size() -> (u16, u16) {
-    let get = |k: &str, d: u16| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let get = |k: &str, d: u16| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
     (get("COLUMNS", 110), get("LINES", 45))
 }

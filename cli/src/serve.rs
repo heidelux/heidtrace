@@ -40,7 +40,12 @@ pub fn run(o: Options) -> Result<(), String> {
     let started = Instant::now();
     let mut child = session::start_vllm(&v)?;
     marks.push(("vllm_pid", child.id().to_string()));
-    println!("starting vLLM ({} mode, pid {}), log in {}", o.mode, child.id(), o.out.join("vllm.log").display());
+    println!(
+        "starting vLLM ({} mode, pid {}), log in {}",
+        o.mode,
+        child.id(),
+        o.out.join("vllm.log").display()
+    );
 
     let outcome = (|| -> Result<(), String> {
         session::wait_ready(&v, &mut child)?;
@@ -65,8 +70,14 @@ pub fn run(o: Options) -> Result<(), String> {
 
     session::stop_vllm(&mut child);
     marks.push(("t_stopped_ns", now().to_string()));
-    let m: Vec<String> = marks.iter().map(|(k, v)| format!(" \"{k}\": {v}")).collect();
-    session::write(&o.out.join("marks.json"), &format!("{{\n{}\n}}\n", m.join(",\n")))?;
+    let m: Vec<String> = marks
+        .iter()
+        .map(|(k, v)| format!(" \"{k}\": {v}"))
+        .collect();
+    session::write(
+        &o.out.join("marks.json"),
+        &format!("{{\n{}\n}}\n", m.join(",\n")),
+    )?;
     println!("vLLM stopped");
     outcome
 }

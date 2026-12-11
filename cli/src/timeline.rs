@@ -105,7 +105,11 @@ fn most_common(values: impl Iterator<Item = u64>) -> String {
     }
     let mut items: Vec<(u64, u64)> = counts.into_iter().collect();
     items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let parts: Vec<String> = items.iter().take(3).map(|(v, n)| format!("({v}, {n})")).collect();
+    let parts: Vec<String> = items
+        .iter()
+        .take(3)
+        .map(|(v, n)| format!("({v}, {n})"))
+        .collect();
     format!("[{}]", parts.join(", "))
 }
 
@@ -167,10 +171,23 @@ pub fn run(run: &Path) -> Result<(), String> {
             api_pids.insert(e.pid);
         }
     }
-    let engine = launches.iter().max_by_key(|(_, n)| **n).map(|(p, _)| *p).ok_or("no kernel launches in probe.out")?;
-    let api = if api_pids.len() == 1 { api_pids.iter().next().copied() } else { None };
+    let engine = launches
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map(|(p, _)| *p)
+        .ok_or("no kernel launches in probe.out")?;
+    let api = if api_pids.len() == 1 {
+        api_pids.iter().next().copied()
+    } else {
+        None
+    };
 
-    let mark = |key: &str| marks.get(key).and_then(Value::as_i64).ok_or(format!("marks.json has no {key}"));
+    let mark = |key: &str| {
+        marks
+            .get(key)
+            .and_then(Value::as_i64)
+            .ok_or(format!("marks.json has no {key}"))
+    };
     let t_ready = mark("t_ready_ns")? as u64;
     let t_end = mark("t_requests_end_ns")? as u64;
     let mode = marks.get("mode").map(Value::to_text).unwrap_or_default();
@@ -179,8 +196,14 @@ pub fn run(run: &Path) -> Result<(), String> {
     let mut iterations: Vec<Iteration> = Vec::new();
     let mut cur: Option<Iteration> = None;
     let mut sync_enter: Option<u64> = None;
-    for e in events.iter().filter(|e| e.pid == engine && t_ready <= e.ts && e.ts <= t_end) {
-        let it = cur.get_or_insert_with(|| Iteration { t_start: e.ts, ..Default::default() });
+    for e in events
+        .iter()
+        .filter(|e| e.pid == engine && t_ready <= e.ts && e.ts <= t_end)
+    {
+        let it = cur.get_or_insert_with(|| Iteration {
+            t_start: e.ts,
+            ..Default::default()
+        });
         match e.kind {
             Kind::Launch | Kind::LaunchEx => {
                 if e.kind == Kind::Launch {
@@ -219,10 +242,16 @@ pub fn run(run: &Path) -> Result<(), String> {
     let mut by_handle: HashMap<u64, usize> = HashMap::new();
     let mut by_obj: HashMap<u64, usize> = HashMap::new();
     let mut by_port: HashMap<u64, usize> = HashMap::new();
-    for e in events.iter().filter(|e| Some(e.pid) == api && e.kind.is_conn()) {
+    for e in events
+        .iter()
+        .filter(|e| Some(e.pid) == api && e.kind.is_conn())
+    {
         match e.kind {
             Kind::Accept => {
-                conns.push(Conn { obj: e.a[2], sends: Vec::new() });
+                conns.push(Conn {
+                    obj: e.a[2],
+                    sends: Vec::new(),
+                });
                 by_handle.insert(e.a[0], conns.len() - 1);
                 by_obj.insert(e.a[2], conns.len() - 1);
             }
@@ -249,11 +278,15 @@ pub fn run(run: &Path) -> Result<(), String> {
 
     // ---- match requests to connections and token sends to iterations ----------
     let ends: Vec<u64> = iterations.iter().map(|it| it.t_end).collect();
-    let latest_before = |t: u64| -> Option<usize> { ends.partition_point(|&x| x <= t).checked_sub(1) };
+    let latest_before =
+        |t: u64| -> Option<usize> { ends.partition_point(|&x| x <= t).checked_sub(1) };
     let mut rows: Vec<RequestRow> = Vec::new();
     let mut delays: Vec<f64> = Vec::new();
     for r in requests {
-        let port = r.get("local_port").and_then(Value::as_i64).map(|p| p as u64);
+        let port = r
+            .get("local_port")
+            .and_then(Value::as_i64)
+            .map(|p| p as u64);
         let tokens = r.get("completion_tokens").and_then(Value::as_i64);
         let conn = port.and_then(|p| by_port.get(&p).copied());
         let mut row = RequestRow {
@@ -282,7 +315,10 @@ pub fn run(run: &Path) -> Result<(), String> {
             if let Some(k) = data_sends.first().and_then(|&t| latest_before(t)) {
                 iterations[k].new_requests += 1;
             }
-            let seen: HashSet<usize> = data_sends.iter().filter_map(|&t| latest_before(t)).collect();
+            let seen: HashSet<usize> = data_sends
+                .iter()
+                .filter_map(|&t| latest_before(t))
+                .collect();
             for &k in &seen {
                 iterations[k].members += 1;
             }
@@ -297,7 +333,11 @@ pub fn run(run: &Path) -> Result<(), String> {
     for it in &iterations {
         *htod_counts.entry(it.htod_calls).or_default() += 1;
     }
-    let usual_htod = htod_counts.iter().max_by_key(|(v, n)| (**n, std::cmp::Reverse(**v))).map(|(v, _)| *v).unwrap_or(0);
+    let usual_htod = htod_counts
+        .iter()
+        .max_by_key(|(v, n)| (**n, std::cmp::Reverse(**v)))
+        .map(|(v, _)| *v)
+        .unwrap_or(0);
     for i in 0..iterations.len() {
         iterations[i].batch_changed = iterations[i].htod_calls > usual_htod;
         if i > 0 {
@@ -306,10 +346,17 @@ pub fn run(run: &Path) -> Result<(), String> {
     }
 
     // ---- tables -----------------------------------------------------------------
-    let mut kernel_handles: Vec<u64> = iterations.iter().flat_map(|it| it.kernels.keys().copied()).collect();
+    let mut kernel_handles: Vec<u64> = iterations
+        .iter()
+        .flat_map(|it| it.kernels.keys().copied())
+        .collect();
     kernel_handles.sort_unstable();
     kernel_handles.dedup();
-    let short: HashMap<u64, String> = kernel_handles.iter().copied().zip(names.resolve(&kernel_handles)).collect();
+    let short: HashMap<u64, String> = kernel_handles
+        .iter()
+        .copied()
+        .zip(names.resolve(&kernel_handles))
+        .collect();
     let by_name = |kernels: &HashMap<u64, u64>| -> Vec<(String, u64)> {
         let mut m: HashMap<&str, u64> = HashMap::new();
         for (h, n) in kernels {
@@ -325,7 +372,10 @@ pub fn run(run: &Path) -> Result<(), String> {
          htod_calls,htod_bytes,dtoh_bytes,n_seqs_gpu,members_t1,new_requests,unnamed_launches,top_kernel\n",
     );
     for (i, it) in iterations.iter().enumerate() {
-        let top = by_name(&it.kernels).first().map(|(n, _)| n.clone()).unwrap_or_default();
+        let top = by_name(&it.kernels)
+            .first()
+            .map(|(n, _)| n.clone())
+            .unwrap_or_default();
         let _ = writeln!(
             csv,
             "{i},{},{},{},{},{:.0},{:.0},{},{},{},{},{},{},{},{},{},{},{}",
@@ -374,10 +424,15 @@ pub fn run(run: &Path) -> Result<(), String> {
     let prefill: Vec<&Iteration> = iterations.iter().filter(|it| it.prefill()).collect();
     let total_tokens: i64 = rows.iter().map(|r| r.completion_tokens.unwrap_or(0)).sum();
     let seq_steps: u64 = iterations.iter().map(|it| it.n_seqs).sum();
-    let agree = iterations.iter().filter(|it| it.members == it.n_seqs).count();
+    let agree = iterations
+        .iter()
+        .filter(|it| it.members == it.n_seqs)
+        .count();
     let mut off_by: BTreeMap<i64, u64> = BTreeMap::new();
     for it in &iterations {
-        *off_by.entry(it.members as i64 - it.n_seqs as i64).or_default() += 1;
+        *off_by
+            .entry(it.members as i64 - it.n_seqs as i64)
+            .or_default() += 1;
     }
     let all_launch: u64 = iterations.iter().map(|it| it.launch + it.launch_ex).sum();
     let unnamed: u64 = iterations.iter().map(|it| it.unnamed).sum();
@@ -386,12 +441,22 @@ pub fn run(run: &Path) -> Result<(), String> {
     let mut seen_vs_tokens: BTreeMap<i64, u64> = BTreeMap::new();
     for r in &matched {
         *smt.entry(r.sends_minus_tokens.unwrap_or(0)).or_default() += 1;
-        *seen_vs_tokens.entry(r.iterations_seen.unwrap_or(0) as i64 - r.completion_tokens.unwrap_or(0)).or_default() += 1;
+        *seen_vs_tokens
+            .entry(r.iterations_seen.unwrap_or(0) as i64 - r.completion_tokens.unwrap_or(0))
+            .or_default() += 1;
     }
-    let changed: Vec<&Iteration> = iterations.iter().skip(1).filter(|it| it.batch_changed).collect();
+    let changed: Vec<&Iteration> = iterations
+        .iter()
+        .skip(1)
+        .filter(|it| it.batch_changed)
+        .collect();
     let changed_new = changed.iter().filter(|it| it.prefill()).count();
     let changed_left = changed.iter().filter(|it| !it.prefill() && it.left).count();
-    let prefill_unchanged = prefill.iter().skip(1).filter(|it| !it.batch_changed).count();
+    let prefill_unchanged = prefill
+        .iter()
+        .skip(1)
+        .filter(|it| !it.batch_changed)
+        .count();
     let decode_us: Vec<f64> = decode.iter().map(|it| it.duration_us()).collect();
     let mut decode_kernels: HashMap<u64, u64> = HashMap::new();
     for it in &decode {
@@ -399,25 +464,67 @@ pub fn run(run: &Path) -> Result<(), String> {
             *decode_kernels.entry(*h).or_default() += n;
         }
     }
-    let run_name = run.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let run_name = run
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
 
     let mut r = String::new();
-    let _ = writeln!(r, "# host-events timeline: {}", run_name.unwrap_or_else(|| run.display().to_string()));
+    let _ = writeln!(
+        r,
+        "# host-events timeline: {}",
+        run_name.unwrap_or_else(|| run.display().to_string())
+    );
     let _ = writeln!(r);
-    let _ = writeln!(r, "Mode {mode}, engine pid {engine}, API server pid {}.", opt(api));
-    let _ = writeln!(r, "Serving window from /health 200 to the end of the last request.");
+    let _ = writeln!(
+        r,
+        "Mode {mode}, engine pid {engine}, API server pid {}.",
+        opt(api)
+    );
+    let _ = writeln!(
+        r,
+        "Serving window from /health 200 to the end of the last request."
+    );
     let _ = writeln!(r);
     let _ = writeln!(r, "## Engine iterations (T2 to T5)");
     let _ = writeln!(r);
-    let _ = writeln!(r, "- iterations: {} ({} that started a request, {} decode only)", iterations.len(), prefill.len(), decode.len());
-    let _ = writeln!(r, "- sum of batch sizes from the device-to-host copy: {seq_steps}");
+    let _ = writeln!(
+        r,
+        "- iterations: {} ({} that started a request, {} decode only)",
+        iterations.len(),
+        prefill.len(),
+        decode.len()
+    );
+    let _ = writeln!(
+        r,
+        "- sum of batch sizes from the device-to-host copy: {seq_steps}"
+    );
     let _ = writeln!(r, "- tokens reported by the clients: {total_tokens}");
-    let _ = writeln!(r, "- kernel launches in the window: {all_launch}, without a known name: {unnamed}");
-    let _ = writeln!(r, "- decode iteration duration: median {} us, p99 {} us", f0(pct(&decode_us, 50.0)), f0(pct(&decode_us, 99.0)));
-    let _ = writeln!(r, "- launches per decode iteration: {}", most_common(decode.iter().map(|it| it.launch + it.launch_ex)));
-    let _ = writeln!(r, "- graph launches per decode iteration: {}", most_common(decode.iter().map(|it| it.graph)));
+    let _ = writeln!(
+        r,
+        "- kernel launches in the window: {all_launch}, without a known name: {unnamed}"
+    );
+    let _ = writeln!(
+        r,
+        "- decode iteration duration: median {} us, p99 {} us",
+        f0(pct(&decode_us, 50.0)),
+        f0(pct(&decode_us, 99.0))
+    );
+    let _ = writeln!(
+        r,
+        "- launches per decode iteration: {}",
+        most_common(decode.iter().map(|it| it.launch + it.launch_ex))
+    );
+    let _ = writeln!(
+        r,
+        "- graph launches per decode iteration: {}",
+        most_common(decode.iter().map(|it| it.graph))
+    );
     let _ = writeln!(r);
-    let _ = writeln!(r, "Most launched kernels outside CUDA graphs in decode iterations:");
+    let _ = writeln!(
+        r,
+        "Most launched kernels outside CUDA graphs in decode iterations:"
+    );
     let _ = writeln!(r);
     for (name, n) in by_name(&decode_kernels).iter().take(8) {
         let _ = writeln!(r, "- {n} x `{}`", name.chars().take(90).collect::<String>());
@@ -425,8 +532,17 @@ pub fn run(run: &Path) -> Result<(), String> {
     let _ = writeln!(r);
     let _ = writeln!(r, "## Client connections (T1)");
     let _ = writeln!(r);
-    let _ = writeln!(r, "- requests matched to a server connection by peer port: {} of {}", matched.len(), rows.len());
-    let _ = writeln!(r, "- server sends minus completion tokens per request: {}", hist(&smt));
+    let _ = writeln!(
+        r,
+        "- requests matched to a server connection by peer port: {} of {}",
+        matched.len(),
+        rows.len()
+    );
+    let _ = writeln!(
+        r,
+        "- server sends minus completion tokens per request: {}",
+        hist(&smt)
+    );
     let _ = writeln!(
         r,
         "- server send to client receive delay: median {} us, p99 {} us, min {} us",
@@ -435,9 +551,15 @@ pub fn run(run: &Path) -> Result<(), String> {
         f0(delays.iter().copied().reduce(f64::min))
     );
     let _ = writeln!(r);
-    let _ = writeln!(r, "## Batch membership (T1 against the GPU-side batch size)");
+    let _ = writeln!(
+        r,
+        "## Batch membership (T1 against the GPU-side batch size)"
+    );
     let _ = writeln!(r);
-    let _ = writeln!(r, "Each send after the HTTP response head is assigned to the latest iteration");
+    let _ = writeln!(
+        r,
+        "Each send after the HTTP response head is assigned to the latest iteration"
+    );
     let _ = writeln!(r, "that ended before it.");
     let _ = writeln!(r);
     let _ = writeln!(
@@ -446,10 +568,21 @@ pub fn run(run: &Path) -> Result<(), String> {
         iterations.len(),
         100.0 * agree as f64 / iterations.len().max(1) as f64
     );
-    let _ = writeln!(r, "- difference (connections minus batch size): {}", hist(&off_by));
-    let _ = writeln!(r, "- iterations seen per request minus its tokens: {}", hist(&seen_vs_tokens));
+    let _ = writeln!(
+        r,
+        "- difference (connections minus batch size): {}",
+        hist(&off_by)
+    );
+    let _ = writeln!(
+        r,
+        "- iterations seen per request minus its tokens: {}",
+        hist(&seen_vs_tokens)
+    );
     let _ = writeln!(r);
-    let _ = writeln!(r, "## Batch changes seen in the input copies (T5 against T1)");
+    let _ = writeln!(
+        r,
+        "## Batch changes seen in the input copies (T5 against T1)"
+    );
     let _ = writeln!(r);
     let _ = writeln!(
         r,
@@ -461,7 +594,10 @@ pub fn run(run: &Path) -> Result<(), String> {
         "- of these, a request got its first token: {changed_new}; a request left the batch: {changed_left}; neither: {}",
         changed.len() - changed_new - changed_left
     );
-    let _ = writeln!(r, "- prefill iterations from T1 without extra copies: {prefill_unchanged}");
+    let _ = writeln!(
+        r,
+        "- prefill iterations from T1 without extra copies: {prefill_unchanged}"
+    );
 
     write(&out_dir.join("report.md"), &r)?;
     print!("{r}");

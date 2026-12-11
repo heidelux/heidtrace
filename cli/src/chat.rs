@@ -43,14 +43,20 @@ impl Paint {
 fn short_name(model: &str) -> String {
     let base = model.rsplit('/').next().unwrap_or(model);
     let name = base.split('-').next().unwrap_or(base).to_lowercase();
-    if name.is_empty() { "model".into() } else { name }
+    if name.is_empty() {
+        "model".into()
+    } else {
+        name
+    }
 }
 
 pub fn run(o: Options) -> Result<(), String> {
     let label = format!("{}>", short_name(&o.model));
     let indent = " ".repeat(label.chars().count() + 1);
     let interactive = o.prompts.is_empty();
-    let paint = Paint { on: o.color.unwrap_or_else(|| io::stdout().is_terminal()) };
+    let paint = Paint {
+        on: o.color.unwrap_or_else(|| io::stdout().is_terminal()),
+    };
     let mut log = match &o.log {
         Some(p) => Some(File::create(p).map_err(|e| format!("{}: {e}", p.display()))?),
         None => None,
@@ -63,7 +69,13 @@ pub fn run(o: Options) -> Result<(), String> {
 
     println!(
         "{}",
-        paint.wrap("2", &format!("heidtrace chat -> {} on 127.0.0.1:{}, {} tokens max", o.model, o.port, o.max_tokens))
+        paint.wrap(
+            "2",
+            &format!(
+                "heidtrace chat -> {} on 127.0.0.1:{}, {} tokens max",
+                o.model, o.port, o.max_tokens
+            )
+        )
     );
     loop {
         let prompt = if interactive {
@@ -88,7 +100,12 @@ pub fn run(o: Options) -> Result<(), String> {
         let mut rec = Record::new(id.clone(), o.max_tokens);
         let mut log_line = |kind: &str, t: u64, text: &str| {
             if let Some(f) = log.as_mut() {
-                let _ = writeln!(f, "{{\"t\": {t}, \"id\": {}, \"kind\": \"{kind}\", \"text\": {}}}", quote(&id), quote(text));
+                let _ = writeln!(
+                    f,
+                    "{{\"t\": {t}, \"id\": {}, \"kind\": \"{kind}\", \"text\": {}}}",
+                    quote(&id),
+                    quote(text)
+                );
             }
         };
         log_line("prompt", rec.t_start_ns, &prompt);
@@ -104,16 +121,25 @@ pub fn run(o: Options) -> Result<(), String> {
         let summary = match result {
             Ok(()) => {
                 let tokens = rec.completion_tokens.unwrap_or(rec.chunks_ns.len() as i64);
-                let first = rec.chunks_ns.first().map(|t| (t - rec.t_start_ns) as f64 / 1e6);
+                let first = rec
+                    .chunks_ns
+                    .first()
+                    .map(|t| (t - rec.t_start_ns) as f64 / 1e6);
                 let per = match (rec.chunks_ns.first(), rec.chunks_ns.last()) {
-                    (Some(a), Some(b)) if tokens > 1 => Some((b - a) as f64 / 1e6 / (tokens - 1) as f64),
+                    (Some(a), Some(b)) if tokens > 1 => {
+                        Some((b - a) as f64 / 1e6 / (tokens - 1) as f64)
+                    }
                     _ => None,
                 };
                 format!(
                     "{tokens} tokens | first token {} ms | {} ms/token | port {}",
-                    first.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into()),
+                    first
+                        .map(|v| format!("{v:.0}"))
+                        .unwrap_or_else(|| "-".into()),
                     per.map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into()),
-                    rec.local_port.map(|p| p.to_string()).unwrap_or_else(|| "-".into())
+                    rec.local_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".into())
                 )
             }
             Err(e) => {

@@ -152,7 +152,12 @@ pub struct Record {
 
 impl Record {
     pub fn new(id: String, max_tokens: u32) -> Self {
-        Record { id, max_tokens, t_start_ns: now(), ..Default::default() }
+        Record {
+            id,
+            max_tokens,
+            t_start_ns: now(),
+            ..Default::default()
+        }
     }
 
     fn ok(&self) -> bool {
@@ -175,7 +180,10 @@ impl Record {
         num("t_sent_ns", self.t_sent_ns.map(|v| v.to_string()));
         num("http_status", self.http_status.map(|v| v.to_string()));
         num("server_id", self.server_id.as_deref().map(quote));
-        num("completion_tokens", self.completion_tokens.map(|v| v.to_string()));
+        num(
+            "completion_tokens",
+            self.completion_tokens.map(|v| v.to_string()),
+        );
         num("prompt_tokens", self.prompt_tokens.map(|v| v.to_string()));
         num("t_done_ns", self.t_done_ns.map(|v| v.to_string()));
         num("content_chunks", self.content_chunks.map(|v| v.to_string()));
@@ -217,9 +225,12 @@ fn read_head(r: &mut impl BufRead) -> Result<(u32, bool), String> {
 
 fn health(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(5)) else { return false };
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(5)) else {
+        return false;
+    };
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    let req = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let req =
+        format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if s.write_all(req.as_bytes()).is_err() {
         return false;
     }
@@ -241,13 +252,17 @@ impl Sse {
         while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.buf.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line);
-            let Some(payload) = line.trim().strip_prefix("data:") else { continue };
+            let Some(payload) = line.trim().strip_prefix("data:") else {
+                continue;
+            };
             let payload = payload.trim();
             if payload == "[DONE]" {
                 rec.t_done_ns = Some(t);
                 return true;
             }
-            let Ok(msg) = json::parse(payload) else { continue };
+            let Ok(msg) = json::parse(payload) else {
+                continue;
+            };
             if rec.server_id.is_none() {
                 rec.server_id = msg.get("id").and_then(Value::as_str).map(String::from);
             }
@@ -304,7 +319,11 @@ pub fn stream_request(
     let mut r = BufReader::new(s);
     let (status, chunked) = read_head(&mut r)?;
     rec.http_status = Some(status);
-    let mut sse = Sse { buf: Vec::new(), content: 0, pieces: Vec::new() };
+    let mut sse = Sse {
+        buf: Vec::new(),
+        content: 0,
+        pieces: Vec::new(),
+    };
     let mut feed = |sse: &mut Sse, data: &[u8], rec: &mut Record| {
         let t = now();
         let done = sse.feed(data, t, rec);
@@ -320,7 +339,8 @@ pub fn stream_request(
                 break;
             }
             let size = size.trim().split(';').next().unwrap_or("");
-            let size = usize::from_str_radix(size, 16).map_err(|_| format!("bad chunk size {size:?}"))?;
+            let size =
+                usize::from_str_radix(size, 16).map_err(|_| format!("bad chunk size {size:?}"))?;
             if size == 0 {
                 break;
             }
@@ -407,8 +427,20 @@ pub struct Vllm<'a> {
 pub fn start_vllm(o: &Vllm) -> Result<Child, String> {
     let log = File::create(o.out.join("vllm.log")).map_err(|e| e.to_string())?;
     let mut cmd = Command::new("vllm");
-    cmd.args(["serve", o.model, "--dtype", "half", "--max-model-len", "2048"])
-        .args(["--gpu-memory-utilization", "0.80", "--port", &o.port.to_string()]);
+    cmd.args([
+        "serve",
+        o.model,
+        "--dtype",
+        "half",
+        "--max-model-len",
+        "2048",
+    ])
+    .args([
+        "--gpu-memory-utilization",
+        "0.80",
+        "--port",
+        &o.port.to_string(),
+    ]);
     if o.mode == "eager" {
         cmd.arg("--enforce-eager");
     }
@@ -435,7 +467,9 @@ pub fn wait_ready(o: &Vllm, child: &mut Child) -> Result<(), String> {
     let end = Instant::now() + Duration::from_secs(o.start_timeout);
     while Instant::now() < end {
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("vLLM exited during start-up ({status}), see vllm.log"));
+            return Err(format!(
+                "vLLM exited during start-up ({status}), see vllm.log"
+            ));
         }
         if health(o.port) {
             return Ok(());
@@ -504,14 +538,30 @@ pub fn run(o: Options) -> Result<(), String> {
 
         marks.push(("t_sequential_ns", now().to_string()));
         for i in 0..o.sequential {
-            run_phase(o.port, &model, vec![(format!("s{i}"), o.max_tokens)], Duration::ZERO, &results)?;
+            run_phase(
+                o.port,
+                &model,
+                vec![(format!("s{i}"), o.max_tokens)],
+                Duration::ZERO,
+                &results,
+            )?;
         }
         marks.push(("t_burst_ns", now().to_string()));
-        let burst = (0..o.burst).map(|i| (format!("b{i}"), o.max_tokens)).collect();
+        let burst = (0..o.burst)
+            .map(|i| (format!("b{i}"), o.max_tokens))
+            .collect();
         run_phase(o.port, &model, burst, Duration::ZERO, &results)?;
         marks.push(("t_staggered_ns", now().to_string()));
-        let staggered = (0..o.staggered).map(|i| (format!("g{i}"), o.max_tokens + 8 * i as u32)).collect();
-        run_phase(o.port, &model, staggered, Duration::from_millis(o.stagger_ms), &results)?;
+        let staggered = (0..o.staggered)
+            .map(|i| (format!("g{i}"), o.max_tokens + 8 * i as u32))
+            .collect();
+        run_phase(
+            o.port,
+            &model,
+            staggered,
+            Duration::from_millis(o.stagger_ms),
+            &results,
+        )?;
         marks.push(("t_requests_end_ns", now().to_string()));
         Ok(())
     })();
@@ -521,10 +571,22 @@ pub fn run(o: Options) -> Result<(), String> {
 
     let mut records = std::mem::take(&mut *results.lock().unwrap_or_else(|e| e.into_inner()));
     records.sort_by_key(|r| r.t_start_ns);
-    let body: Vec<String> = records.iter().map(|r| format!(" {}", r.to_json())).collect();
-    write(&o.out.join("requests.json"), &format!("[\n{}\n]\n", body.join(",\n")))?;
-    let m: Vec<String> = marks.iter().map(|(k, v)| format!(" \"{k}\": {v}")).collect();
-    write(&o.out.join("marks.json"), &format!("{{\n{}\n}}\n", m.join(",\n")))?;
+    let body: Vec<String> = records
+        .iter()
+        .map(|r| format!(" {}", r.to_json()))
+        .collect();
+    write(
+        &o.out.join("requests.json"),
+        &format!("[\n{}\n]\n", body.join(",\n")),
+    )?;
+    let m: Vec<String> = marks
+        .iter()
+        .map(|(k, v)| format!(" \"{k}\": {v}"))
+        .collect();
+    write(
+        &o.out.join("marks.json"),
+        &format!("{{\n{}\n}}\n", m.join(",\n")),
+    )?;
     outcome?;
 
     let ok = records.iter().filter(|r| r.ok()).count();
@@ -543,7 +605,11 @@ pub fn run(o: Options) -> Result<(), String> {
     if ok == records.len() {
         Ok(())
     } else {
-        Err(format!("{} of {} requests failed", records.len() - ok, records.len()))
+        Err(format!(
+            "{} of {} requests failed",
+            records.len() - ok,
+            records.len()
+        ))
     }
 }
 
@@ -558,7 +624,11 @@ mod tests {
     #[test]
     fn reads_a_stream() {
         let mut rec = Record::default();
-        let mut sse = Sse { buf: Vec::new(), content: 0, pieces: Vec::new() };
+        let mut sse = Sse {
+            buf: Vec::new(),
+            content: 0,
+            pieces: Vec::new(),
+        };
         let body = concat!(
             "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":null}\n\n",
             "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"1\"}}],\"usage\":null}\n",
@@ -579,7 +649,13 @@ mod tests {
 
     #[test]
     fn writes_json_that_reads_back() {
-        let rec = Record { id: "s\"0".into(), max_tokens: 32, chunks_ns: vec![5, 6], local_port: Some(4000), ..Default::default() };
+        let rec = Record {
+            id: "s\"0".into(),
+            max_tokens: 32,
+            chunks_ns: vec![5, 6],
+            local_port: Some(4000),
+            ..Default::default()
+        };
         let v = json::parse(&rec.to_json()).unwrap();
         assert_eq!(v.get("id").unwrap().as_str(), Some("s\"0"));
         assert_eq!(v.get("chunks_ns").unwrap().as_array().unwrap().len(), 2);

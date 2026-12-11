@@ -75,7 +75,10 @@ pub fn quote(s: &str) -> String {
 }
 
 pub fn parse(text: &str) -> Result<Value, String> {
-    let mut p = Parser { b: text.as_bytes(), i: 0 };
+    let mut p = Parser {
+        b: text.as_bytes(),
+        i: 0,
+    };
     let v = p.value()?;
     p.ws();
     if p.i != p.b.len() {
@@ -125,7 +128,12 @@ impl Parser<'_> {
 
     fn number(&mut self) -> Result<Value, String> {
         let start = self.i;
-        while self.i < self.b.len() && matches!(self.b[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+        while self.i < self.b.len()
+            && matches!(
+                self.b[self.i],
+                b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+            )
+        {
             self.i += 1;
         }
         let t = std::str::from_utf8(&self.b[start..self.i]).map_err(|e| e.to_string())?;
@@ -137,19 +145,25 @@ impl Parser<'_> {
                 return Ok(Value::Int(i));
             }
         }
-        t.parse::<f64>().map(Value::Float).map_err(|_| format!("bad number {t:?}"))
+        t.parse::<f64>()
+            .map(Value::Float)
+            .map_err(|_| format!("bad number {t:?}"))
     }
 
     fn string(&mut self) -> Result<String, String> {
         self.i += 1; // opening quote
         let mut out: Vec<u8> = Vec::new();
         loop {
-            let Some(&c) = self.b.get(self.i) else { return self.err("unterminated string") };
+            let Some(&c) = self.b.get(self.i) else {
+                return self.err("unterminated string");
+            };
             self.i += 1;
             match c {
                 b'"' => break,
                 b'\\' => {
-                    let Some(&e) = self.b.get(self.i) else { return self.err("bad escape") };
+                    let Some(&e) = self.b.get(self.i) else {
+                        return self.err("bad escape");
+                    };
                     self.i += 1;
                     match e {
                         b'n' => out.push(b'\n'),
@@ -159,8 +173,9 @@ impl Parser<'_> {
                         b'f' => out.push(12),
                         b'u' => {
                             let hex = self.b.get(self.i..self.i + 4).ok_or("bad \\u escape")?;
-                            let code = u32::from_str_radix(std::str::from_utf8(hex).unwrap_or(""), 16)
-                                .map_err(|_| "bad \\u escape")?;
+                            let code =
+                                u32::from_str_radix(std::str::from_utf8(hex).unwrap_or(""), 16)
+                                    .map_err(|_| "bad \\u escape")?;
                             self.i += 4;
                             let ch = char::from_u32(code).unwrap_or('\u{fffd}');
                             let mut buf = [0u8; 4];
@@ -237,9 +252,11 @@ mod tests {
 
     #[test]
     fn reads_session_files() {
-        let v = parse(r#"{"mode": "graph", "t_ready_ns": 213195465696015, "x": [1, 2.5, null, true],
-                          "s": "a\"bé"}"#)
-            .unwrap();
+        let v = parse(
+            r#"{"mode": "graph", "t_ready_ns": 213195465696015, "x": [1, 2.5, null, true],
+                          "s": "a\"bé"}"#,
+        )
+        .unwrap();
         assert_eq!(v.get("mode").unwrap().as_str(), Some("graph"));
         assert_eq!(v.get("t_ready_ns").unwrap().as_i64(), Some(213195465696015));
         assert_eq!(v.get("x").unwrap().as_array().unwrap().len(), 4);

@@ -163,12 +163,19 @@ fn session_options(args: &[String]) -> Result<session::Options, String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
-        let int = |v: String| v.parse::<u64>().map_err(|_| format!("{a} needs a whole number"));
+        let int = |v: String| {
+            v.parse::<u64>()
+                .map_err(|_| format!("{a} needs a whole number"))
+        };
         match a.as_str() {
             "--out" => o.out = PathBuf::from(value()?),
             "--mode" => o.mode = value()?,
             "--model" => o.model = value()?,
-            "--port" => o.port = int(value()?)?.try_into().map_err(|_| "--port is too large")?,
+            "--port" => {
+                o.port = int(value()?)?
+                    .try_into()
+                    .map_err(|_| "--port is too large")?
+            }
             "--sequential" => o.sequential = int(value()?)? as usize,
             "--burst" => o.burst = int(value()?)? as usize,
             "--staggered" => o.staggered = int(value()?)? as usize,
@@ -213,8 +220,16 @@ fn chat_options(args: &[String]) -> Result<chat::Options, String> {
         match a.as_str() {
             "--port" => o.port = value()?.parse().map_err(|_| "--port needs a port number")?,
             "--model" => o.model = value()?,
-            "--max-tokens" => o.max_tokens = value()?.parse().map_err(|_| "--max-tokens needs a whole number")?,
-            "--pause" => o.pause = value()?.parse().map_err(|_| "--pause needs a number of seconds")?,
+            "--max-tokens" => {
+                o.max_tokens = value()?
+                    .parse()
+                    .map_err(|_| "--max-tokens needs a whole number")?
+            }
+            "--pause" => {
+                o.pause = value()?
+                    .parse()
+                    .map_err(|_| "--pause needs a number of seconds")?
+            }
             "--log" => o.log = Some(PathBuf::from(value()?)),
             "--color" => o.color = Some(true),
             "--no-color" => o.color = Some(false),
@@ -226,11 +241,21 @@ fn chat_options(args: &[String]) -> Result<chat::Options, String> {
 }
 
 fn launch_mix_options(args: &[String]) -> Result<launch_mix::Options, String> {
-    let mut o = launch_mix::Options { warmup: 3, eager: 100, ex: 20, graph_kernels: 10, replays: 50, check: None };
+    let mut o = launch_mix::Options {
+        warmup: 3,
+        eager: 100,
+        ex: 20,
+        graph_kernels: 10,
+        replays: 50,
+        check: None,
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
-        let int = |v: String| v.parse::<u32>().map_err(|_| format!("{a} needs a whole number"));
+        let int = |v: String| {
+            v.parse::<u32>()
+                .map_err(|_| format!("{a} needs a whole number"))
+        };
         match a.as_str() {
             "--warmup" => o.warmup = int(value()?)?,
             "--graph-kernels" => o.graph_kernels = int(value()?)?,
@@ -245,7 +270,10 @@ fn launch_mix_options(args: &[String]) -> Result<launch_mix::Options, String> {
 }
 
 fn startup_options(args: &[String]) -> Result<startup::Options, String> {
-    let mut o = startup::Options { python: "python".into(), vllm: true };
+    let mut o = startup::Options {
+        python: "python".into(),
+        vllm: true,
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {

@@ -30,7 +30,12 @@ t.append(time.monotonic_ns())
 print("heidtrace-startup", *t, flush=True)
 "#;
 
-const NAMES: [&str; 4] = ["python start", "import torch", "first CUDA tensor", "import vllm"];
+const NAMES: [&str; 4] = [
+    "python start",
+    "import torch",
+    "first CUDA tensor",
+    "import vllm",
+];
 
 struct Result_ {
     secs: [f64; 4],
@@ -45,27 +50,47 @@ fn measure(o: &Options, preload: Option<&str>) -> Result<Result_, String> {
         cmd.env("LD_PRELOAD", p);
     }
     let t_spawn = now();
-    let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", o.python))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", o.python))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let Some(line) = stdout.lines().find(|l| l.starts_with("heidtrace-startup ")) else {
         let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
-        return Err(format!("{} failed ({}): {}", o.python, out.status, tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+        return Err(format!(
+            "{} failed ({}): {}",
+            o.python,
+            out.status,
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ));
     };
-    let t: Vec<u64> = line.split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect();
+    let t: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|v| v.parse().ok())
+        .collect();
     if t.len() != 4 {
         return Err(format!("unexpected output {line:?}"));
     }
     let s = |a: u64, b: u64| b.saturating_sub(a) as f64 / 1e9;
     Ok(Result_ {
-        secs: [s(t_spawn, t[0]), s(t[0], t[1]), s(t[1], t[2]), s(t[2], t[3])],
-        warnings: (stdout.lines().chain(stderr.lines())).filter(|l| l.contains("already registered")).count(),
+        secs: [
+            s(t_spawn, t[0]),
+            s(t[0], t[1]),
+            s(t[1], t[2]),
+            s(t[2], t[3]),
+        ],
+        warnings: (stdout.lines().chain(stderr.lines()))
+            .filter(|l| l.contains("already registered"))
+            .count(),
     })
 }
 
 pub fn run(o: Options) -> Result<(), String> {
     check_gpu()?;
-    let preload = std::env::var("BPFTIME_PRELOAD").ok().filter(|p| !p.is_empty());
+    let preload = std::env::var("BPFTIME_PRELOAD")
+        .ok()
+        .filter(|p| !p.is_empty());
     eprintln!("measuring without the agent ...");
     let mut runs = vec![("no agent", measure(&o, None)?)];
     if let Some(p) = &preload {
