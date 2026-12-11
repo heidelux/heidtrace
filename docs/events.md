@@ -40,7 +40,7 @@ T1 events are only emitted for connections accepted while the probe runs.
 
 ## Reading a vLLM run
 
-`analysis/timeline.py` relies on these patterns, seen in vLLM 0.11.0 V1:
+`heidtrace timeline` and `heidtrace top` rely on these patterns, seen in vLLM 0.11.0 V1:
 
 - The engine core process makes almost all launches. The API server process is
   the one with `accept` events.

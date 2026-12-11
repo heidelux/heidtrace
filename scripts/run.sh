@@ -99,7 +99,11 @@ if ! grep -q '^ready:' "$OUT/probe.log" 2>/dev/null; then
 fi
 grep -E '^(ready|skip)' "$OUT/probe.log"
 if [ "$PROBE" = host-events ]; then
-  echo "live view: python $ROOT/tools/top.py $OUT/probe.out"
+  if command -v heidtrace >/dev/null; then
+    echo "live view: heidtrace top $OUT/probe.out"
+  else
+    echo "live view: build the CLI with scripts/build-cli.sh, then run heidtrace top $OUT/probe.out"
+  fi
 fi
 
 # libcuda is preloaded together with the agent. PyTorch normally opens
