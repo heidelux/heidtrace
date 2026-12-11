@@ -4,8 +4,9 @@
 
 **See which request every GPU kernel is working for, from inside the kernel.**
 
-Request-level GPU tracing for LLM inference servers, with eBPF on the host and inside the GPU.
-No changes to the server, no rebuild of the model, no root.
+eBPF-based GPU observability for LLM inference servers. Request-level tracing
+with eBPF on the host and inside the GPU. No changes to the server, no rebuild
+of the model, no root.
 
 ![eBPF](https://img.shields.io/badge/eBPF-bpftime-orange)
 ![CUDA](https://img.shields.io/badge/CUDA-driver%20API-76B900)
@@ -46,26 +47,11 @@ other tool combines in-kernel GPU probes with request identity.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    client[clients] --> server
-    subgraph server[inference server, unmodified]
-        api[API server] --> engine[engine]
-    end
-    subgraph gpu[GPU]
-        kernels[kernels<br/>with eBPF probes G]
-    end
-    engine -- CUDA driver --> kernels
-    api -. "T: tokens out" .-> maps
-    engine -. "T: launches, syncs, copies" .-> maps
-    kernels -. "G: per block" .-> maps
-    maps[(eBPF maps)] --> heidtrace[heidtrace<br/>per-request view]
-```
-
-[bpftime](https://github.com/eunomia-bpf/bpftime) runs ordinary eBPF programs
-in user space and, through its eGPU path, inside CUDA kernels. No root and no
-kernel module are needed. G points are device probes and T points are host
-probes. The full list is in [docs/probes.md](docs/probes.md).
+[bpftime](https://github.com/eunomia-bpf/bpftime) runs both kinds of probes in
+user space, so nothing needs root or a kernel module. Host probes are uprobes
+in the server process. Device probes are compiled to PTX and patched into a
+CUDA kernel when it loads, through bpftime's eGPU path. The full list of G and
+T points is in [docs/probes.md](docs/probes.md).
 
 ## Status
 
@@ -91,7 +77,8 @@ The most useful contributions are:
 - device probes for more kernels (GEMM, MoE, sampling);
 - other GPU vendors, once an eBPF runtime can reach their kernels.
 
-Open an issue with your GPU, server, and what you want to see.
+Open an issue with your GPU, server, and what you want to see. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to get started.
 
 ## First results
 
