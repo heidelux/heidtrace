@@ -14,9 +14,9 @@ No changes to the server, no rebuild of the model, no root.
 
 <img src="docs/img/demo.gif" alt="heidtrace chat sending prompts to vLLM next to heidtrace top tracing the same run" width="900">
 
-<sub>Left, `heidtrace chat` sends three prompts to vLLM 0.11 on a Tesla T4. Right, `heidtrace top` traces the same run.
+<sub>Left, `heidtrace chat` sends a prompt to Qwen2.5-1.5B-Instruct on vLLM 0.11 (Tesla T4). Right, `heidtrace top` traces the same run.
 Rendered from one recorded run. Both terminals use the trace clock, so they line up to 100 ms.
-The port printed after each answer is the row in CONNECTIONS.</sub>
+The port printed after the answer is the row in CONNECTIONS.</sub>
 
 </div>
 
