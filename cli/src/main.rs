@@ -1,8 +1,12 @@
-//! heidtrace: live view and timeline analysis for host-events traces.
+//! heidtrace: run vLLM sessions, follow host-events traces live, and analyse them.
 
+mod chat;
 mod event;
 mod json;
+mod launch_mix;
+mod serve;
 mod session;
+mod startup;
 mod timeline;
 mod top;
 
@@ -14,8 +18,13 @@ heidtrace: request-level GPU tracing for LLM inference servers
 
 Usage:
   heidtrace session --out <dir> [options]  start vLLM and send a fixed set of streaming requests
+  heidtrace serve --out <dir> [options]    start vLLM and keep it running until Ctrl-C
+  heidtrace chat [options] [prompt...]     send prompts to vLLM and print the streamed answers
   heidtrace top <probe.out> [options]      live view of a host-events trace
   heidtrace timeline <run-dir>             per-iteration and per-request tables
+  heidtrace launch-mix [options]           known mix of CUDA launches to check the probes
+  heidtrace launch-mix --check <run-dir>   compare its counts with the launch-count probe
+  heidtrace startup [options]              time import torch and CUDA start, with and without the agent
 
 Options for session:
   --mode graph|eager   CUDA Graph mode or --enforce-eager (default graph)
@@ -31,6 +40,29 @@ Options for session:
   The session writes vllm.log, requests.json, and marks.json to --out.
   Under a probe, run it with TARGET_SETS_PRELOAD=1 so only vLLM gets the agent.
 
+Options for serve:
+  --out, --mode, --model, --port, --start-timeout, --vllm-arg as for session.
+  serve writes vllm.log and marks.json to --out.
+
+Options for chat:
+  --port N             server port (default 18010)
+  --model NAME         served model (default Qwen/Qwen2.5-1.5B-Instruct)
+  --max-tokens N       answer length limit (default 96)
+  --pause S            seconds to wait before each prompt given on the command line
+  --log FILE           write every prompt and chunk with its CLOCK_MONOTONIC time
+  Without prompts on the command line, chat reads one prompt per line.
+
+Options for launch-mix:
+  --warmup N           cuLaunchKernel calls before the graph is captured (default 3)
+  --graph-kernels N    kernels captured in the CUDA graph (default 10)
+  --eager N            cuLaunchKernel calls (default 100)
+  --ex N               cuLaunchKernelEx calls (default 20)
+  --replays N          cuGraphLaunch calls (default 50)
+
+Options for startup:
+  --python PATH        Python interpreter (default python)
+  --no-vllm            skip import vllm
+
 Options for top:
   --replay          play a finished trace in its own time, skipping start-up
   --speed X         replay speed factor (default 1, keys + and - change it)
@@ -40,6 +72,7 @@ Options for top:
   --plain           print frames one after another instead of a full screen
   --color, --no-color
                     force colors on or off (default: on in a terminal)
+  --frames MS       print one frame per MS of trace time, for recordings
 
 Keys in the live view: q quit, p pause, + faster, - slower (replay only).
 
@@ -62,6 +95,10 @@ fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("session") => session::run(session_options(&args[1..])?),
         Some("top") => top::run(top_options(&args[1..])?),
+        Some("serve") => serve::run(serve_options(&args[1..])?),
+        Some("chat") => chat::run(chat_options(&args[1..])?),
+        Some("launch-mix") => launch_mix::run(launch_mix_options(&args[1..])?),
+        Some("startup") => startup::run(startup_options(&args[1..])?),
         Some("timeline") => match &args[1..] {
             [dir] => timeline::run(&PathBuf::from(dir)),
             _ => Err(format!("timeline takes one run directory\n\n{USAGE}")),
@@ -88,6 +125,7 @@ fn top_options(args: &[String]) -> Result<top::Options, String> {
         plain: false,
         unicode: false,
         color: None,
+        frames: None,
     };
     let mut it = args.iter();
     let number = |name: &str, v: Option<&String>| -> Result<f64, String> {
@@ -108,6 +146,7 @@ fn top_options(args: &[String]) -> Result<top::Options, String> {
             "--speed" => o.speed = number("--speed", it.next())?,
             "--interval" => o.interval = number("--interval", it.next())?,
             "--window" => o.window = number("--window", it.next())?,
+            "--frames" => o.frames = Some(number("--frames", it.next())?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}\n\n{USAGE}")),
             s if o.file.as_os_str().is_empty() => o.file = PathBuf::from(s),
             s => return Err(format!("unexpected argument {s}")),
@@ -142,6 +181,78 @@ fn session_options(args: &[String]) -> Result<session::Options, String> {
     }
     if o.out.as_os_str().is_empty() {
         return Err(format!("session needs --out\n\n{USAGE}"));
+    }
+    Ok(o)
+}
+
+fn serve_options(args: &[String]) -> Result<serve::Options, String> {
+    let s = session_options(args)?;
+    Ok(serve::Options {
+        out: s.out,
+        mode: s.mode,
+        model: s.model,
+        port: s.port,
+        start_timeout: s.start_timeout,
+        vllm_args: s.vllm_args,
+    })
+}
+
+fn chat_options(args: &[String]) -> Result<chat::Options, String> {
+    let mut o = chat::Options {
+        port: 18010,
+        model: session::Options::default().model,
+        max_tokens: 96,
+        pause: 0.0,
+        log: None,
+        prompts: Vec::new(),
+        color: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--port" => o.port = value()?.parse().map_err(|_| "--port needs a port number")?,
+            "--model" => o.model = value()?,
+            "--max-tokens" => o.max_tokens = value()?.parse().map_err(|_| "--max-tokens needs a whole number")?,
+            "--pause" => o.pause = value()?.parse().map_err(|_| "--pause needs a number of seconds")?,
+            "--log" => o.log = Some(PathBuf::from(value()?)),
+            "--color" => o.color = Some(true),
+            "--no-color" => o.color = Some(false),
+            s if s.starts_with("--") => return Err(format!("unknown option {s}\n\n{USAGE}")),
+            s => o.prompts.push(s.to_string()),
+        }
+    }
+    Ok(o)
+}
+
+fn launch_mix_options(args: &[String]) -> Result<launch_mix::Options, String> {
+    let mut o = launch_mix::Options { warmup: 3, eager: 100, ex: 20, graph_kernels: 10, replays: 50, check: None };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        let int = |v: String| v.parse::<u32>().map_err(|_| format!("{a} needs a whole number"));
+        match a.as_str() {
+            "--warmup" => o.warmup = int(value()?)?,
+            "--graph-kernels" => o.graph_kernels = int(value()?)?,
+            "--eager" => o.eager = int(value()?)?,
+            "--ex" => o.ex = int(value()?)?,
+            "--replays" => o.replays = int(value()?)?,
+            "--check" => o.check = Some(PathBuf::from(value()?)),
+            other => return Err(format!("unknown option {other}\n\n{USAGE}")),
+        }
+    }
+    Ok(o)
+}
+
+fn startup_options(args: &[String]) -> Result<startup::Options, String> {
+    let mut o = startup::Options { python: "python".into(), vllm: true };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--python" => o.python = it.next().cloned().ok_or("--python needs a path")?,
+            "--no-vllm" => o.vllm = false,
+            other => return Err(format!("unknown option {other}\n\n{USAGE}")),
+        }
     }
     Ok(o)
 }
