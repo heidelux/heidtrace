@@ -2,9 +2,9 @@
 
 # heidtrace
 
-**See which request every GPU kernel is working for.**
+**See which request every GPU kernel is working for, from inside the kernel.**
 
-Request-level GPU tracing for LLM inference servers, built on eBPF in user space.
+Request-level GPU tracing for LLM inference servers, with eBPF on the host and inside the GPU.
 No changes to the server, no rebuild of the model, no root.
 
 ![eBPF](https://img.shields.io/badge/eBPF-bpftime-orange)
@@ -22,76 +22,89 @@ The port printed after each answer is the row in CONNECTIONS.</sub>
 
 ## Why
 
-An inference server batches many requests into each GPU step, so a slow
-token cannot be explained from the GPU side or from the request side alone.
-heidtrace joins the two. It follows every engine step on the GPU (kernel
-launches, CUDA Graph replays, input copies, the sync that waits for the
-tokens) and every token the API server streams to a client, all on one clock.
-From that it shows which requests were in each step, whether a slow token
-was lost on the GPU or in the API server, and which kernels run outside the
-captured graphs.
+An inference server packs many requests into every GPU step. When one token
+is slow, the GPU profiler sees kernels but no requests, and the request
+metrics see latency but no kernels. Nothing in between says which request
+the GPU was working for, or whether the time went to the GPU at all.
+
+heidtrace closes that gap with eBPF on both sides of the PCIe bus:
+
+- **inside the GPU**, eBPF probes are patched into the kernels themselves
+  and record what each thread block did;
+- **on the host**, eBPF uprobes follow every launch, sync, copy, and every
+  token the server streams to a client.
+
+Both land on one clock and are joined per request. As far as we know, no
+other tool combines in-kernel GPU probes with request identity.
+
+| | sees GPU kernels | sees requests | own code inside the kernel | no server changes |
+|---|:-:|:-:|:-:|:-:|
+| GPU profilers (Nsight, CUPTI) | yes | no | no | yes |
+| GPU binary instrumentation (NVBit) | yes | no | yes | yes |
+| request metrics, APM | no | yes | no | needs an SDK |
+| **heidtrace** | **yes** | **yes** | **yes** | **yes** |
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    client[heidtrace chat<br/>or session] -- HTTP stream --> api
-    subgraph vllm[vLLM, unmodified]
-        api[API server<br/>uvloop]
-        engine[engine core<br/>PyTorch + Triton]
+    client[clients] --> server
+    subgraph server[inference server, unmodified]
+        api[API server] --> engine[engine]
     end
-    engine --> cuda[libcuda]
-    api -. T1 token sent .-> probes
-    cuda -. "T2 kernel launch<br/>T3 graph replay<br/>T4 sync<br/>T5 input copy" .-> probes
-    probes[eBPF uprobes<br/>bpftime agent] --> ring[(ring buffer)]
-    ring --> loader[host_events] --> file[probe.out]
-    file --> top[heidtrace top<br/>live view]
-    file --> timeline[heidtrace timeline<br/>tables and report]
+    subgraph gpu[GPU]
+        kernels[kernels<br/>with eBPF probes G]
+    end
+    engine -- CUDA driver --> kernels
+    api -. "T: tokens out" .-> maps
+    engine -. "T: launches, syncs, copies" .-> maps
+    kernels -. "G: per block" .-> maps
+    maps[(eBPF maps)] --> heidtrace[heidtrace<br/>per-request view]
 ```
 
-The probes are ordinary eBPF programs. [bpftime](https://github.com/eunomia-bpf/bpftime)
-runs them inside the server processes as user-space uprobes, so no kernel
-privileges are needed.
+[bpftime](https://github.com/eunomia-bpf/bpftime) runs ordinary eBPF programs
+in user space and, through its eGPU path, inside CUDA kernels. No root and no
+kernel module are needed. G points are device probes and T points are host
+probes. The full list is in [docs/probes.md](docs/probes.md).
 
-| Point | What it shows | Where it is probed |
-|---|---|---|
-| T1 | a token is streamed to a client | `uv_accept`, `uv_tcp_getpeername`, `uv_close`, and uvloop `UVStream.write` in the API server |
-| T2 | a kernel is launched | `cuLaunchKernel`, `cuLaunchKernelEx`, and the calls that name kernels |
-| T3 | a CUDA Graph is replayed | `cuGraphLaunch` |
-| T4 | the engine waits for the GPU | `cuStreamSynchronize`, `cuEventSynchronize`, `cuCtxSynchronize`, `cuEventRecord` |
-| T5 | inputs are copied to the GPU | `cuMemcpyHtoDAsync`, plus `cuMemcpyDtoHAsync` and `cuMemcpyAsync` |
+## Status
 
-All `_ptsz` variants are probed too. Every event carries a `CLOCK_MONOTONIC`
-timestamp, the same clock `heidtrace session` and `heidtrace chat` record on
-the client side, so both sides line up. The format is in [docs/events.md](docs/events.md).
+| | |
+|---|---|
+| Host probes (T1 to T5) on vLLM | **works**: eager and CUDA Graph mode, live view, per-step and per-request tables |
+| Device probes in Triton kernels (G1 attention, G2 KV cache write) | **prototype**: probes fire inside vLLM's kernels with unchanged output ([probes/gpu-kernels](probes/gpu-kernels)) |
+| Per-request GPU time from G1 and G2 | in progress |
+| Prebuilt kernels (cuBLAS, PyTorch) | needs PTX for the target GPU, see below |
 
-## What it found on vLLM
+Any kernel that ships PTX can be probed, not only Triton. Triton kernels
+always have it because they are compiled at run time. Prebuilt libraries
+often ship machine code only, so whether their kernels can be probed depends
+on the GPU and the build.
 
-One session of 20 streaming requests (sequential, a burst of 8, and 8
-staggered) on a Tesla T4 with Qwen2.5-1.5B-Instruct:
+### Help wanted
 
-| | CUDA Graph mode | eager mode |
-|---|---:|---:|
-| events recorded, dropped | 88,018, 0 | 110,526, 0 |
-| engine steps while serving | 291 | 252 |
-| sum of batch sizes seen on the GPU | **699** | **677** |
-| tokens received by the clients | **699** | **677** |
-| requests matched to their connection | 20 of 20 | 20 of 20 |
-| steps where streamed tokens match the GPU batch | 97.9% | 100% |
-| decode step, median | 15.0 ms | 22.2 ms |
-| kernel launches per decode step | 22 + 1 graph replay | 361 |
+heidtrace has been tested on one GPU (Tesla T4) with one server (vLLM).
+The most useful contributions are:
 
-- The batch size read from the token copy adds up to exactly the number of
-  tokens the clients received.
-- While new requests arrive during streaming, clients see gaps of 34 to 41 ms
-  between tokens. In the same phase the engine runs its steps back to back
-  (at most 0.5 ms apart) and no step takes longer than 18.8 ms (CUDA Graph)
-  or 23.9 ms (eager). The delay is in the API server, not on the GPU.
-- In CUDA Graph mode the API server then sends two tokens in one chunk,
-  which explains the remaining 2.1%.
-- A short prompt that joins a running batch adds only 1 to 2 ms to its step.
-  Every step that copies extra input buffers to the GPU is one where a
-  request joined or left the batch.
+- runs on other NVIDIA GPUs, where more prebuilt kernels carry usable PTX;
+- other inference servers (SGLang, TensorRT-LLM, llama.cpp);
+- device probes for more kernels (GEMM, MoE, sampling);
+- other GPU vendors, once an eBPF runtime can reach their kernels.
+
+Open an issue with your GPU, server, and what you want to see.
+
+## First results
+
+One session of 20 streaming requests on a Tesla T4 with vLLM and
+Qwen2.5-1.5B-Instruct, traced with the host probes:
+
+- The batch sizes seen on the GPU add up to exactly the tokens the clients
+  received (699 of 699 in CUDA Graph mode).
+- Clients saw 34 to 41 ms gaps between tokens while the GPU finished every
+  step in under 19 ms. The delay was in the API server, not on the GPU.
+- A short prompt joining a running batch added only 1 to 2 ms to its step.
+
+Full numbers are in [docs/results-vllm-t4.md](docs/results-vllm-t4.md).
 
 ## Quick start
 
@@ -151,29 +164,8 @@ Green marks requests that join, yellow marks requests that leave and gaps
 longer than twice the median step, and red marks a step where the connections
 that got data differ from the GPU batch.
 
-### Check the probes against exact counts
-
-`heidtrace launch-mix` calls the CUDA driver API itself: plain launches,
-`cuLaunchKernelEx` launches (the path Triton uses), and CUDA Graph replays.
-Every probed call comes from the program, so the expected count is exact, and
-the buffer it reads back shows how many kernels ran on the GPU.
-`probes/launch-count` counts the same calls from the outside:
-
-```bash
-make -C probes/launch-count BPFTIME_SRC=$BPFTIME_SRC
-bash scripts/run.sh launch-count out/mix -- heidtrace launch-mix --eager 200 --ex 40 --replays 100
-heidtrace launch-mix --check out/mix
-```
-
-```text
-function              program      probe
-cuLaunchKernel            213        213  ok
-cuLaunchKernelEx           40         40  ok
-cuGraphLaunch             100        100  ok
-all counts match for pid 129110
-```
-
-An earlier check with PyTorch launches matched CUPTI as well.
+The probes were checked against exact launch counts and CUPTI, see
+[docs/validation.md](docs/validation.md).
 
 ## Commands
 
@@ -194,11 +186,13 @@ An earlier check with PyTorch launches matched CUPTI as well.
 ```text
 probes/host-events/        eBPF probes and loader for T1 to T5
 probes/launch-count/       launch counter, checked with heidtrace launch-mix
+probes/gpu-kernels/        device probe prototype for G1 and G2
+patches/                   bpftime patch for cuLaunchKernelEx (Triton launches)
 probes/common.mk           shared build rules for the probes
 cli/                       heidtrace CLI in Rust, every command above
 scripts/run.sh             runs one probe around one command, with the safety checks
 scripts/build-cli.sh       builds the CLI as one binary
-docs/                      event format and known issues
+docs/                      observation points, event format, results, known issues
 ```
 
 Everything outside the probes is Rust. The probes and their loaders are C
@@ -234,3 +228,8 @@ See [docs/known-issues.md](docs/known-issues.md). The biggest one is that
 so vLLM takes more than five minutes to start under the probes.
 `heidtrace startup` measures it in one command. The overhead during serving
 has not been measured yet.
+
+## License
+
+The eBPF probes in `probes/` are GPL-2.0. Everything else is MIT or
+Apache-2.0, at your option. See [LICENSE](LICENSE).
