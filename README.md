@@ -1,154 +1,200 @@
+<div align="center">
+
 # heidtrace
 
-Request-level GPU tracing for LLM inference servers with eBPF.
+**See which request every GPU kernel is working for.**
 
-heidtrace observes an inference server such as vLLM from the outside, without
-changing its code. Host-side probes run in user space through
-[bpftime](https://github.com/eunomia-bpf/bpftime) on the CUDA driver library
-and on the event loop of the API server. The goal is to connect GPU work
-(kernel launches, CUDA Graph replays, and later the work inside an attention
-kernel) to the requests that it serves.
+Request-level GPU tracing for LLM inference servers, built on eBPF in user space.
+No changes to the server, no rebuild of the model, no root.
 
-> Status: research code from an undergraduate thesis at Institut Teknologi
-> Bandung. Host-side tracing works on vLLM 0.11.0. Device-side probes are not
-> written yet.
+![eBPF](https://img.shields.io/badge/eBPF-bpftime-orange)
+![CUDA](https://img.shields.io/badge/CUDA-driver%20API-76B900)
+![vLLM](https://img.shields.io/badge/vLLM-0.11-blue)
+![Rust](https://img.shields.io/badge/CLI-Rust-B7410E)
 
-## Layout
+<img src="docs/img/top-demo.gif" alt="heidtrace top replaying a vLLM session" width="820">
 
-```text
-probes/common.mk          shared build rules for all probes
-probes/launch-count/      counts launch calls per process (first probe, checked against CUPTI)
-probes/host-events/       timestamped events for every host-side observation point
-scripts/run.sh            runs one probe around one command, with the safety checks
-workloads/launch_mix.py   known mix of eager launches and graph replays
-workloads/vllm_session.py starts vLLM and sends a fixed set of streaming requests
-analysis/timeline.py      turns a host-events run into per-iteration and per-request tables
-tools/top.py              live terminal view of a running host-events trace
-tools/startup_split.py    times the start-up steps that the agent slows down
-docs/                     event format and known issues
+<sub>`heidtrace top` replaying 20 streaming requests on vLLM 0.11 (Tesla T4, CUDA Graph mode) at half speed.</sub>
+
+</div>
+
+## Why
+
+An inference server batches many requests into each GPU step, so a slow
+token cannot be explained from the GPU side or from the request side alone.
+heidtrace joins the two. It follows every engine step on the GPU (kernel
+launches, CUDA Graph replays, input copies, the sync that waits for the
+tokens) and every token the API server streams to a client, all on one clock.
+From that it shows which requests were in each step, whether a slow token
+was lost on the GPU or in the API server, and which kernels run outside the
+captured graphs.
+
+## How it works
+
+```mermaid
+flowchart LR
+    client[clients] -- HTTP stream --> api
+    subgraph vllm[vLLM, unmodified]
+        api[API server<br/>uvloop]
+        engine[engine core<br/>PyTorch + Triton]
+    end
+    engine --> cuda[libcuda]
+    api -. T1 token sent .-> probes
+    cuda -. "T2 kernel launch<br/>T3 graph replay<br/>T4 sync<br/>T5 input copy" .-> probes
+    probes[eBPF uprobes<br/>bpftime agent] --> ring[(ring buffer)]
+    ring --> loader[host_events] --> file[probe.out]
+    file --> top[heidtrace top<br/>live view]
+    file --> timeline[heidtrace timeline<br/>tables and report]
 ```
 
-## Observation points
+The probes are ordinary eBPF programs. [bpftime](https://github.com/eunomia-bpf/bpftime)
+runs them inside the server processes as user-space uprobes, so no kernel
+privileges are needed.
 
 | Point | What it shows | Where it is probed |
 |---|---|---|
 | T1 | a token is streamed to a client | `uv_accept`, `uv_tcp_getpeername`, `uv_close`, and uvloop `UVStream.write` in the API server |
 | T2 | a kernel is launched | `cuLaunchKernel`, `cuLaunchKernelEx`, and the calls that name kernels |
 | T3 | a CUDA Graph is replayed | `cuGraphLaunch` |
-| T4 | the engine waits for the GPU | `cuStreamSynchronize`, `cuEventSynchronize`, `cuCtxSynchronize` (entry and return), `cuEventRecord` |
+| T4 | the engine waits for the GPU | `cuStreamSynchronize`, `cuEventSynchronize`, `cuCtxSynchronize`, `cuEventRecord` |
 | T5 | inputs are copied to the GPU | `cuMemcpyHtoDAsync`, plus `cuMemcpyDtoHAsync` and `cuMemcpyAsync` |
 
-All `_ptsz` variants are probed as well. Every event carries a
-`CLOCK_MONOTONIC` timestamp, the same clock as Python `time.monotonic_ns()`,
-so events can be compared with times recorded by the client. The event format
-is described in [docs/events.md](docs/events.md).
+All `_ptsz` variants are probed too. Every event carries a `CLOCK_MONOTONIC`
+timestamp, the same clock as Python `time.monotonic_ns()`, so events line up
+with times recorded by the client. The format is in [docs/events.md](docs/events.md).
 
-## Results so far
+## What it found on vLLM
 
-On a Tesla T4 with vLLM 0.11.0 and Qwen2.5-1.5B-Instruct, one session of 20
-streaming requests (sequential, burst, staggered):
+One session of 20 streaming requests (sequential, a burst of 8, and 8
+staggered) on a Tesla T4 with Qwen2.5-1.5B-Instruct:
 
 | | CUDA Graph mode | eager mode |
-|---|---|---|
-| events, dropped | 88,018, 0 | 110,526, 0 |
-| engine iterations in the serving window | 291 | 252 |
-| sum of batch sizes from the token copy (T4/T5) | 699 | 677 |
-| tokens received by the clients | 699 | 677 |
-| requests matched to a connection (T1) | 20 of 20 | 20 of 20 |
-| iterations where T1 batch membership equals the GPU batch size | 97.9% | 100% |
-| launches and graph launches per decode iteration | 22 and 1 | 361 and 0 |
+|---|---:|---:|
+| events recorded, dropped | 88,018, 0 | 110,526, 0 |
+| engine steps while serving | 291 | 252 |
+| sum of batch sizes seen on the GPU | **699** | **677** |
+| tokens received by the clients | **699** | **677** |
+| requests matched to their connection | 20 of 20 | 20 of 20 |
+| steps where streamed tokens match the GPU batch | 97.9% | 100% |
+| decode step, median | 15.0 ms | 22.2 ms |
+| kernel launches per decode step | 22 + 1 graph replay | 361 |
 
-In CUDA Graph mode the API server sometimes sends two tokens in one chunk, so
-a few iterations show fewer connections than sequences. Every iteration with
-extra input copies (T5) is one where a request joined or left the batch.
-
-## Tested setup
-
-- NVIDIA Tesla T4 (compute capability 7.5), driver 595.112.07
-- bpftime commit `cf91dcd` built with CUDA attach and the LLVM JIT
-- PyTorch 2.8.0+cu128, vLLM 0.11.0 with the Triton attention backend, uvloop 0.23.0
-- Qwen2.5-1.5B-Instruct in FP16
+- The batch size read from the token copy adds up to exactly the number of
+  tokens the clients received.
+- While new requests arrive during streaming, clients see gaps of 34 to 41 ms
+  between tokens. In the same phase the engine runs its steps back to back
+  (at most 0.5 ms apart) and no step takes longer than 18.8 ms (CUDA Graph)
+  or 23.9 ms (eager). The delay is in the API server, not on the GPU.
+- In CUDA Graph mode the API server then sends two tokens in one chunk,
+  which explains the remaining 2.1%.
+- A short prompt that joins a running batch adds only 1 to 2 ms to its step.
+  Every step that copies extra input buffers to the GPU is one where a
+  request joined or left the batch.
 
 ## Quick start
 
-Build bpftime with CUDA attach enabled first (see the bpftime README).
+You need bpftime built with CUDA attach (see its README), a C toolchain with
+clang for the probes, and Rust for the CLI. Nothing needs root.
 
 ```bash
 export BPFTIME_SRC=/path/to/bpftime
-export HEIDTRACE_ALLOWED_GPUS="1 2"
+export HEIDTRACE_ALLOWED_GPUS="1 2"   # GPUs you may use
 export CUDA_VISIBLE_DEVICES=1
-make -C probes/launch-count BPFTIME_SRC=$BPFTIME_SRC
+
 make -C probes/host-events BPFTIME_SRC=$BPFTIME_SRC
+bash scripts/build-cli.sh             # installs heidtrace to ~/.local/bin
 ```
 
-Check the probe against a known workload. Run `b` minus run `a` should be
-+100 kernel launches and +50 graph launches, which CUPTI confirms:
+Trace a vLLM session, watch it live from a second terminal, and build the
+tables afterwards:
 
 ```bash
+TARGET_SETS_PRELOAD=1 bash scripts/run.sh host-events out/graph -- \
+    python workloads/vllm_session.py --out out/graph/session --mode graph
+
+heidtrace top out/graph/probe.out          # second terminal, while it runs
+heidtrace timeline out/graph               # iterations.csv, requests.csv, report.md
+```
+
+Play back a finished run without waiting for vLLM to start:
+
+```bash
+heidtrace top out/graph/probe.out --replay --speed 0.5
+```
+
+Keys: `q` quit, `p` pause, `+` and `-` change the replay speed. Tables use
+ASCII by default. Add `--unicode` for box-drawing characters, `--no-color` to
+turn colors off, or `--plain` to print frames to a file.
+
+### The live view
+
+| Panel | Shows |
+|---|---|
+| **Engine** | steps per second, batch size, step time (p50, p99, max), the share of each step spent waiting for the GPU, and launches, graph replays, and input copies per step |
+| **Recent steps** | one row per step: batch size on the GPU, connections that got a token after it, and notes when requests join or leave |
+| **Connections** | every open connection: chunks sent, time to first chunk, chunk rate, and the longest gap between two chunks |
+| **Kernels outside CUDA graphs** | the most launched kernels in the last second, with readable names |
+
+Green marks requests that join, yellow marks requests that leave and gaps
+longer than twice the median step, and red marks a step where the connections
+that got data differ from the GPU batch.
+
+### Check the probe against CUPTI
+
+`probes/launch-count` counts launches per process. Run `b` minus run `a`
+should give +100 kernel launches and +50 graph launches, which CUPTI confirms:
+
+```bash
+make -C probes/launch-count BPFTIME_SRC=$BPFTIME_SRC
 bash scripts/run.sh launch-count out/a -- python workloads/launch_mix.py --eager 100 --replays 50
 bash scripts/run.sh launch-count out/b -- python workloads/launch_mix.py --eager 200 --replays 100
 python workloads/launch_mix.py --eager 100 --replays 50 --cupti
 ```
 
-Trace a vLLM session and build the tables:
+## Layout
 
-```bash
-TARGET_SETS_PRELOAD=1 bash scripts/run.sh host-events out/graph -- \
-    python workloads/vllm_session.py --out out/graph/session --mode graph
-python analysis/timeline.py out/graph
+```text
+probes/host-events/        eBPF probes and loader for T1 to T5
+probes/launch-count/       launch counter, checked against CUPTI
+probes/common.mk           shared build rules for the probes
+cli/                       heidtrace CLI in Rust: top and timeline
+scripts/run.sh             runs one probe around one command, with the safety checks
+scripts/build-cli.sh       builds the CLI as one static binary
+workloads/vllm_session.py  starts vLLM and sends a fixed set of streaming requests
+workloads/launch_mix.py    known mix of eager launches and graph replays
+tools/startup_split.py     times the start-up steps the bpftime agent slows down
+docs/                      event format and known issues
 ```
 
-`TARGET_SETS_PRELOAD=1` lets `vllm_session.py` give the agent to `vllm serve`
-only, so the client itself is not traced. Each run writes `probe.out`,
-`probe.log`, and `target.log`. The analysis writes `iterations.csv`,
-`requests.csv`, and `report.md` to `out/graph/analysis/`.
+The workloads stay in Python because they drive PyTorch and vLLM. The loader
+is C because it uses the libbpf skeleton that bpftime intercepts.
 
-## Live view
+## Running on a shared GPU server
 
-While a host-events run is going, follow it from a second terminal:
-
-```bash
-python tools/top.py out/graph/probe.out
-```
-
-The view refreshes every second and shows four framed tables. In a terminal,
-new requests are green, requests that leave and long gaps are yellow, and a
-step whose connections differ from the GPU batch is red. Use `--ascii` when
-the terminal cannot draw box characters and `--no-color` to turn colors off.
-
-- **Engine**: steps per second, batch size, step time (p50, p99, max), the
-  share of each step spent waiting for the GPU, and launches, graph replays,
-  and input copies per step.
-- **Recent steps**: one row per step with its batch size on the GPU side, the
-  number of connections that got data after it, and notes when requests
-  join or leave the batch.
-- **Connections**: every open connection with its chunks, time to the first
-  chunk, chunk rate, and the longest gap between two chunks. A long gap
-  shows a request that waited behind another request's prefill.
-- **Kernels outside CUDA graphs**: the most launched kernels in the last
-  second.
-
-A finished run can be played back in its own time, which is useful for demos
-because it skips the slow start-up:
-
-```bash
-python tools/top.py out/graph/probe.out --replay --speed 0.5
-```
-
-## Using it on a shared machine
-
-- `HEIDTRACE_ALLOWED_GPUS` lists the GPUs you may use. `run.sh` refuses to
-  start unless `CUDA_VISIBLE_DEVICES` names exactly one of them.
-- The bpftime shared-memory name contains your user name and the probe name,
-  so runs never touch another user's bpftime state.
+- `run.sh` refuses to start unless `CUDA_VISIBLE_DEVICES` names exactly one
+  GPU from `HEIDTRACE_ALLOWED_GPUS`.
+- The bpftime shared-memory name carries your user name and the probe name,
+  so runs never touch another user's state.
 - `run.sh` sets `BPFTIME_CUDA_DISABLE_CUOBJDUMP=1` and warns if
   `/tmp/bpftime-fatbin-work.*` directories or shared memory are left behind.
 - `vllm_session.py` starts vLLM in its own process group and stops only that
   group.
-- No step needs root.
+- The CLI is one static binary. Copy it to a directory of your own and add
+  that to `PATH` in your environment script.
+
+## Tested setup
+
+| | |
+|---|---|
+| GPU | NVIDIA Tesla T4 (compute capability 7.5), driver 595.112.07 |
+| eBPF runtime | bpftime `cf91dcd` with CUDA attach and the LLVM JIT |
+| Server | vLLM 0.11.0, Triton attention backend, uvloop 0.23.0 |
+| Framework | PyTorch 2.8.0+cu128 |
+| Model | Qwen2.5-1.5B-Instruct, FP16 |
 
 ## Known issues
 
-See [docs/known-issues.md](docs/known-issues.md). The most important one is
-that `import torch` becomes about 80 times slower when the bpftime agent is
-preloaded, which makes vLLM start-up take more than five minutes.
+See [docs/known-issues.md](docs/known-issues.md). The biggest one is that
+`import torch` becomes about 80 times slower with the bpftime agent preloaded,
+so vLLM takes more than five minutes to start under the probes. The overhead
+during serving has not been measured yet.
