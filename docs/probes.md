@@ -27,6 +27,24 @@ A kernel can be probed only if its PTX is available when it loads.
   hook that call yet, so device probes on Triton kernels need a small bpftime
   patch.
 
+### Which kernels can be probed (so far)
+
+Whether a kernel can be probed depends on its PTX being present for the target
+GPU when it loads. On the Tesla T4 (sm_75) the map is:
+
+| Library | PTX in the fatbin | Probe-able on T4 |
+|---|---|---|
+| Triton kernels (attention, KV cache, `reduce_segments`) | yes, in the Triton cache | yes |
+| PyTorch `libtorch_cuda.so` | none | no |
+| cuBLAS / cuBLASLt (GEMM) | sm_120 only (plus one sm_52 kernel) | no |
+| vLLM `_C`, `_moe_C` | sm_89 / sm_90 (plus one sm_52 kernel) | no |
+
+This map is the open direction of the project: finding more kernels that carry
+usable PTX on the GPUs people actually run. On newer GPUs (sm_80 and later)
+more prebuilt libraries ship PTX, so more of their kernels should be probe-able.
+A map for another GPU is the most useful kind of contribution, see the README
+"Help wanted".
+
 ## Host probes
 
 Host probes are user-space uprobes that bpftime runs inside the server
