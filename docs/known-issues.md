@@ -10,7 +10,9 @@ CUDA Graph mode instead of under 43 s. Model loading, `torch.compile`, and
 graph capture take the same time as without the agent. The extra time is
 spent before vLLM prints anything in each process.
 
-`tools/startup_split.py` shows where it goes.
+`heidtrace startup` shows where it goes. Run it under
+`TARGET_SETS_PRELOAD=1 bash scripts/run.sh launch-count <dir> --` to get both
+columns in one run. A run on 2026-12-11 gave 113.3 s and the same 393 lines.
 
 | Step | No agent | Agent preloaded |
 |---|---|---|

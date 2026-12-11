@@ -12,9 +12,11 @@ No changes to the server, no rebuild of the model, no root.
 ![vLLM](https://img.shields.io/badge/vLLM-0.11-blue)
 ![Rust](https://img.shields.io/badge/CLI-Rust-B7410E)
 
-<img src="docs/img/top-demo.gif" alt="heidtrace top replaying a vLLM session" width="820">
+<img src="docs/img/demo.gif" alt="heidtrace chat sending prompts to vLLM next to heidtrace top tracing the same run" width="900">
 
-<sub>`heidtrace top` replaying 20 streaming requests on vLLM 0.11 (Tesla T4, CUDA Graph mode) at half speed.</sub>
+<sub>Left, `heidtrace chat` sends three prompts to vLLM 0.11 on a Tesla T4. Right, `heidtrace top` traces the same run.
+Rendered from one recorded run. Both terminals use the trace clock, so they line up to 100 ms.
+The port printed after each answer is the row in CONNECTIONS.</sub>
 
 </div>
 
@@ -33,7 +35,7 @@ captured graphs.
 
 ```mermaid
 flowchart LR
-    client[clients] -- HTTP stream --> api
+    client[heidtrace chat<br/>or session] -- HTTP stream --> api
     subgraph vllm[vLLM, unmodified]
         api[API server<br/>uvloop]
         engine[engine core<br/>PyTorch + Triton]
@@ -60,8 +62,8 @@ privileges are needed.
 | T5 | inputs are copied to the GPU | `cuMemcpyHtoDAsync`, plus `cuMemcpyDtoHAsync` and `cuMemcpyAsync` |
 
 All `_ptsz` variants are probed too. Every event carries a `CLOCK_MONOTONIC`
-timestamp, the same clock as Python `time.monotonic_ns()`, so events line up
-with times recorded by the client. The format is in [docs/events.md](docs/events.md).
+timestamp, the same clock `heidtrace session` and `heidtrace chat` record on
+the client side, so both sides line up. The format is in [docs/events.md](docs/events.md).
 
 ## What it found on vLLM
 
@@ -116,6 +118,16 @@ heidtrace top out/graph/probe.out          # second terminal, while it runs
 heidtrace timeline out/graph               # iterations.csv, requests.csv, report.md
 ```
 
+Or start vLLM under the probes and send your own prompts, with three
+terminals:
+
+```bash
+TARGET_SETS_PRELOAD=1 bash scripts/run.sh host-events out/chat -- \
+    heidtrace serve --out out/chat/serve      # terminal 1, Ctrl-C stops vLLM
+heidtrace chat                                # terminal 2, one prompt per line
+heidtrace top out/chat/probe.out              # terminal 3
+```
+
 Play back a finished run without waiting for vLLM to start:
 
 ```bash
@@ -139,36 +151,58 @@ Green marks requests that join, yellow marks requests that leave and gaps
 longer than twice the median step, and red marks a step where the connections
 that got data differ from the GPU batch.
 
-### Check the probe against CUPTI
+### Check the probes against exact counts
 
-`probes/launch-count` counts launches per process. Run `b` minus run `a`
-should give +100 kernel launches and +50 graph launches, which CUPTI confirms:
+`heidtrace launch-mix` calls the CUDA driver API itself: plain launches,
+`cuLaunchKernelEx` launches (the path Triton uses), and CUDA Graph replays.
+Every probed call comes from the program, so the expected count is exact, and
+the buffer it reads back shows how many kernels ran on the GPU.
+`probes/launch-count` counts the same calls from the outside:
 
 ```bash
 make -C probes/launch-count BPFTIME_SRC=$BPFTIME_SRC
-bash scripts/run.sh launch-count out/a -- python workloads/launch_mix.py --eager 100 --replays 50
-bash scripts/run.sh launch-count out/b -- python workloads/launch_mix.py --eager 200 --replays 100
-python workloads/launch_mix.py --eager 100 --replays 50 --cupti
+bash scripts/run.sh launch-count out/mix -- heidtrace launch-mix --eager 200 --ex 40 --replays 100
+heidtrace launch-mix --check out/mix
 ```
+
+```text
+function              program      probe
+cuLaunchKernel            213        213  ok
+cuLaunchKernelEx           40         40  ok
+cuGraphLaunch             100        100  ok
+all counts match for pid 129110
+```
+
+An earlier check with PyTorch launches matched CUPTI as well.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `heidtrace session` | starts vLLM, sends 20 streaming requests in three phases, records every chunk, and stops vLLM |
+| `heidtrace serve` | starts vLLM and keeps it running until Ctrl-C |
+| `heidtrace chat` | sends prompts and prints the answers as they stream, with time to first token and the connection port |
+| `heidtrace top` | the live view, or `--replay` for a finished run |
+| `heidtrace timeline` | per-step and per-request tables and a report for one run |
+| `heidtrace launch-mix` | a known mix of CUDA launches, and `--check` to compare with the probe |
+| `heidtrace startup` | times `import torch` and CUDA start-up without and with the bpftime agent |
+
+`heidtrace --help` lists every option.
 
 ## Layout
 
 ```text
 probes/host-events/        eBPF probes and loader for T1 to T5
-probes/launch-count/       launch counter, checked against CUPTI
+probes/launch-count/       launch counter, checked with heidtrace launch-mix
 probes/common.mk           shared build rules for the probes
-cli/                       heidtrace CLI in Rust: session, top, and timeline
+cli/                       heidtrace CLI in Rust, every command above
 scripts/run.sh             runs one probe around one command, with the safety checks
-scripts/build-cli.sh       builds the CLI as one static binary
-workloads/launch_mix.py    known mix of eager launches and graph replays
-tools/startup_split.py     times the start-up steps the bpftime agent slows down
+scripts/build-cli.sh       builds the CLI as one binary
 docs/                      event format and known issues
 ```
 
-The session client and the analysis are Rust. `launch_mix.py` and
-`startup_split.py` stay in Python because the Python code they run is what
-gets measured. The loader is C because it uses the libbpf skeleton that
-bpftime intercepts.
+Everything outside the probes is Rust. The probes and their loaders are C
+because they use the libbpf skeletons that bpftime intercepts.
 
 ## Running on a shared GPU server
 
@@ -178,10 +212,10 @@ bpftime intercepts.
   so runs never touch another user's state.
 - `run.sh` sets `BPFTIME_CUDA_DISABLE_CUOBJDUMP=1` and warns if
   `/tmp/bpftime-fatbin-work.*` directories or shared memory are left behind.
-- `heidtrace session` starts vLLM in its own process group and stops only
-  that group, also when the session is interrupted.
-- The CLI is one static binary. Copy it to a directory of your own and add
-  that to `PATH` in your environment script.
+- `heidtrace session` and `heidtrace serve` start vLLM in their own process
+  group and stop only that group, also when they are interrupted.
+- The CLI is one binary that needs only glibc. Copy it to a directory of your
+  own and add that to `PATH` in your environment script.
 
 ## Tested setup
 
@@ -197,5 +231,6 @@ bpftime intercepts.
 
 See [docs/known-issues.md](docs/known-issues.md). The biggest one is that
 `import torch` becomes about 80 times slower with the bpftime agent preloaded,
-so vLLM takes more than five minutes to start under the probes. The overhead
-during serving has not been measured yet.
+so vLLM takes more than five minutes to start under the probes.
+`heidtrace startup` measures it in one command. The overhead during serving
+has not been measured yet.
