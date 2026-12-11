@@ -38,7 +38,17 @@ impl Paint {
     }
 }
 
+/// A short name for the answer prompt: "Qwen/Qwen2.5-1.5B-Instruct" gives
+/// "qwen2.5".
+fn short_name(model: &str) -> String {
+    let base = model.rsplit('/').next().unwrap_or(model);
+    let name = base.split('-').next().unwrap_or(base).to_lowercase();
+    if name.is_empty() { "model".into() } else { name }
+}
+
 pub fn run(o: Options) -> Result<(), String> {
+    let label = format!("{}>", short_name(&o.model));
+    let indent = " ".repeat(label.chars().count() + 1);
     let interactive = o.prompts.is_empty();
     let paint = Paint { on: o.color.unwrap_or_else(|| io::stdout().is_terminal()) };
     let mut log = match &o.log {
@@ -82,7 +92,7 @@ pub fn run(o: Options) -> Result<(), String> {
             }
         };
         log_line("prompt", rec.t_start_ns, &prompt);
-        print!("{} ", paint.wrap("1;32", "vllm>"));
+        print!("{} ", paint.wrap("1;32", &label));
         let _ = out.flush();
         let result = stream_request(&mut rec, o.port, &o.model, &prompt, &mut |t, text| {
             print!("{text}");
@@ -111,11 +121,21 @@ pub fn run(o: Options) -> Result<(), String> {
                 format!("error: {e}")
             }
         };
-        println!("{}", paint.wrap("2", &format!("      [{summary}]")));
+        println!("{}", paint.wrap("2", &format!("{indent}[{summary}]")));
         log_line("done", t_end, &summary);
     }
     if failed > 0 {
         return Err(format!("{failed} prompts failed"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn short_names() {
+        assert_eq!(super::short_name("Qwen/Qwen2.5-1.5B-Instruct"), "qwen2.5");
+        assert_eq!(super::short_name("meta-llama/Llama-3.1-8B"), "llama");
+        assert_eq!(super::short_name("gpt2"), "gpt2");
+    }
 }
