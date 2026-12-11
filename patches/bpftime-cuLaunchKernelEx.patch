@@ -1,0 +1,91 @@
+diff --git a/attach/nv_attach_impl/nv_attach_impl.cpp b/attach/nv_attach_impl/nv_attach_impl.cpp
+index 6a095d9..74768fe 100644
+--- a/attach/nv_attach_impl/nv_attach_impl.cpp
++++ b/attach/nv_attach_impl/nv_attach_impl.cpp
+@@ -245,6 +245,9 @@ CUresult cuda_driver_function__cuLaunchKernel(
+ 	unsigned int gridDimZ, unsigned int blockDimX, unsigned int blockDimY,
+ 	unsigned int blockDimZ, unsigned int sharedMemBytes, CUstream hStream,
+ 	void **kernelParams, void **extra);
++CUresult cuda_driver_function__cuLaunchKernelEx(const CUlaunchConfig *config,
++						CUfunction f, void **kernelParams,
++						void **extra);
+ CUresult cuda_driver_function__cuGraphAddKernelNode_v1(
+ 	CUgraphNode *phGraphNode, CUgraph hGraph,
+ 	const CUgraphNode *dependencies, size_t numDependencies,
+@@ -415,6 +418,10 @@ nv_attach_impl::nv_attach_impl()
+ 	replace_hook_once("cuLaunchKernel",
+ 			  (gpointer)&cuda_driver_function__cuLaunchKernel,
+ 			  hook_state.orig_cu_launch_kernel);
++	// Triton launches its kernels through cuLaunchKernelEx.
++	replace_hook_once("cuLaunchKernelEx",
++			  (gpointer)&cuda_driver_function__cuLaunchKernelEx,
++			  hook_state.orig_cu_launch_kernel_ex);
+ 	replace_hook_once(
+ 		"cuGraphAddKernelNode",
+ 		(gpointer)&cuda_driver_function__cuGraphAddKernelNode_v1,
+diff --git a/attach/nv_attach_impl/nv_attach_impl.hpp b/attach/nv_attach_impl/nv_attach_impl.hpp
+index 5bd6735..345e06f 100644
+--- a/attach/nv_attach_impl/nv_attach_impl.hpp
++++ b/attach/nv_attach_impl/nv_attach_impl.hpp
+@@ -118,6 +118,7 @@ struct nv_attach_hook_state {
+ 	std::atomic<void *> orig_cuda_launch_kernel{ nullptr };
+ 	std::atomic<void *> orig_cuda_launch_kernel_ptsz{ nullptr };
+ 	std::atomic<void *> orig_cu_launch_kernel{ nullptr };
++	std::atomic<void *> orig_cu_launch_kernel_ex{ nullptr };
+ 	std::atomic<void *> orig_cu_graph_add_kernel_node_v1{ nullptr };
+ 	std::atomic<void *> orig_cu_graph_add_kernel_node_v2{ nullptr };
+ 	std::atomic<void *> orig_cu_graph_exec_kernel_node_set_params_v1{ nullptr };
+diff --git a/attach/nv_attach_impl/nv_attach_impl_frida_setup.cpp b/attach/nv_attach_impl/nv_attach_impl_frida_setup.cpp
+index fc2d316..8e5867d 100644
+--- a/attach/nv_attach_impl/nv_attach_impl_frida_setup.cpp
++++ b/attach/nv_attach_impl/nv_attach_impl_frida_setup.cpp
+@@ -593,6 +593,49 @@ extern "C" CUresult cuda_driver_function__cuLaunchKernel(
+ 				       extra);
+ }
+ 
++// cuLaunchKernelEx is used by Triton (and by CUDA 12 runtimes for some
++// launches). Same logic as cuLaunchKernel: swap in the patched function
++// with the same kernel name, then call the original entry point.
++extern "C" CUresult cuda_driver_function__cuLaunchKernelEx(
++	const CUlaunchConfig *config, CUfunction func, void **kernelParams,
++	void **extra)
++{
++	using cu_launch_kernel_ex_fn_t = CUresult (*)(
++		const CUlaunchConfig *, CUfunction, void **, void **);
++	auto gum_ctx = gum_interceptor_get_current_invocation();
++	auto *state = (nv_attach_hook_state *)
++		gum_invocation_context_get_replacement_data(gum_ctx);
++	if (state == nullptr) {
++		state = &nv_attach_get_hook_state();
++	}
++	auto *impl = state->active_impl.load(std::memory_order_acquire);
++	auto original = reinterpret_cast<cu_launch_kernel_ex_fn_t>(
++		state->orig_cu_launch_kernel_ex.load(
++			std::memory_order_acquire));
++	if (!original) {
++		SPDLOG_ERROR("Original cuLaunchKernelEx function is null");
++		return CUDA_ERROR_UNKNOWN;
++	}
++	if (impl != nullptr && impl->is_enabled() &&
++	    impl->is_late_bootstrap_done()) {
++		auto kernel_name =
++			cuda_graph_maybe_get_kernel_name_from_cufunction(*impl,
++									 func);
++		if (kernel_name) {
++			if (auto patched = impl->find_patched_kernel_function(
++				    *kernel_name);
++			    patched) {
++				func = *patched;
++				impl->record_patched_launch(
++					reinterpret_cast<cudaStream_t>(
++						config ? config->hStream :
++							 nullptr));
++			}
++		}
++	}
++	return original(config, func, kernelParams, extra);
++}
++
+ extern "C" cudaError_t cuda_runtime_function__cudaLaunchKernel_ptsz(
+ 	const void *func, dim3 grid_dim, dim3 block_dim, void **args,
+ 	size_t shared_mem, cudaStream_t stream)
