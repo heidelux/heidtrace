@@ -13,7 +13,7 @@
 
 static volatile int exiting;
 static void on_sig(int s) { (void)s; exiting = 1; }
-static uint64_t value[1024 * 1024];
+static uint64_t value[GPU_MAX_THREADS];
 
 static void sum_map(const char *name, int fd, uint64_t n)
 {
@@ -34,9 +34,9 @@ static void sum_map(const char *name, int fd, uint64_t n)
 int main(void)
 {
 	const char *e = getenv("BPFTIME_MAP_GPU_THREAD_COUNT");
-	uint64_t n = e ? strtoull(e, NULL, 10) : 1024;
-	if (n > 1024 * 1024)
-		n = 1024 * 1024;
+	uint64_t n = e ? strtoull(e, NULL, 10) : GPU_THREAD_COUNT_DEFAULT;
+	if (n > GPU_MAX_THREADS)
+		n = GPU_MAX_THREADS;
 	signal(SIGINT, on_sig);
 	signal(SIGTERM, on_sig);
 	struct gpu_kernels_bpf *s = gpu_kernels_bpf__open_and_load();
