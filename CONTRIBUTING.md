@@ -1,0 +1,54 @@
+# Contributing to heidtrace
+
+Thanks for helping. heidtrace is an open project for request-level GPU
+tracing of LLM inference servers, built on eBPF with
+[bpftime](https://github.com/eunomia-bpf/bpftime). It has only been tested on
+one GPU with one server, so most of the useful work is still ahead of us.
+
+## The two most useful contributions
+
+1. **Run it on a different GPU or server.** The biggest unknown is which
+   kernels can be probed on which hardware. Open a
+   [new result](https://github.com/heidelux/heidtrace/issues/new?template=new-result.yml)
+   with your GPU, server, and what you saw. A one-line map of which libraries
+   ship usable PTX on your GPU is already valuable.
+2. **Add a device probe for a new kernel.** `probes/gpu-kernels/` attaches to
+   the vLLM Triton attention and KV-cache kernels (G1, G2). More kernels
+   (GEMM, MoE, sampling) are the open direction. See
+   [docs/probes.md](docs/probes.md) for what can and cannot be probed so far.
+
+Bug reports and CLI improvements are welcome too.
+
+## Reporting results
+
+Use the issue templates. For a run, please include the GPU and driver, the
+server and its version, the model, and what you did. Attach `probe.out` or
+the summarized counters, never model weights or large raw traces.
+
+## Developing
+
+The CLI is Rust, the probes are C. Build both as described in the README:
+
+```bash
+bash scripts/build-cli.sh          # CLI, needs Rust
+make -C probes/host-events BPFTIME_SRC=/path/to/bpftime   # probes, needs clang + bpftime
+```
+
+The probes are built against the libbpf, bpftool, and `vmlinux.h` copies that
+ship with bpftime, so set `BPFTIME_SRC` to a bpftime checkout.
+
+## Before you open a pull request
+
+- Keep changes small and focused. One concern per PR.
+- Match the style around you: ASCII tables in the terminal views, honest
+  status wording ("as far as we know" for any "first" claim), and no result
+  numbers that were not actually measured.
+- Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` in
+  `cli/`.
+- Do not commit large traces, model weights, credentials, or SSH details.
+
+## License
+
+The eBPF probes in `probes/` are GPL-2.0. Everything else is MIT or
+Apache-2.0, at your option. By contributing you agree to license your work
+under the same terms. See [LICENSE](LICENSE).

@@ -1,0 +1,54 @@
+name: New GPU or server result
+description: Report a run on hardware heidtrace has not been tested on yet
+title: "[result] "
+labels: ["result"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The most useful contribution is a run on a new GPU or server. Even a map of
+        which libraries ship usable PTX is valuable.
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      placeholder: "NVIDIA A100 (sm_80), driver 560.x"
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server and model
+      placeholder: "vLLM 0.11.0, Qwen2.5-1.5B-Instruct"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What did you run
+      options:
+        - Host probes (T1 to T5) on vLLM
+        - Device probes (G1, G2) in Triton kernels
+        - Both
+  - type: textarea
+    id: result
+    attributes:
+      label: What you saw
+      description: Which probes fired, whether the output matched a baseline, and anything unexpected.
+    validations:
+      required: true
+  - type: textarea
+    id: ptx
+    attributes:
+      label: PTX map
+      description: For each library (Triton, PyTorch, cuBLAS, the vLLM _C extension), which kernels carried usable PTX for this GPU.
+      placeholder: |
+        - Triton kernels: yes, in the Triton cache
+        - PyTorch libtorch_cuda.so: none
+        - cuBLAS: sm_90 present
+  - type: textarea
+    id: logs
+    attributes:
+      label: Counters or output
+      description: Summarized counters or relevant lines. Do not paste large traces.
+      render: text

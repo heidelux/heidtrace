@@ -1,0 +1,42 @@
+name: Bug report
+description: Something did not work the way it should
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The more precise the setup, the easier it is to reproduce.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: GPU and driver, server and version, model, bpftime commit, and how you built the probes.
+      placeholder: |
+        - GPU: NVIDIA Tesla T4, driver 595.112.07
+        - Server: vLLM 0.11.0, eager mode
+        - Model: Qwen2.5-1.5B-Instruct
+        - bpftime: cf91dcd
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps
+      description: The exact commands you ran.
+      render: bash
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output
+      description: Relevant lines from probe.out or probe.log. Do not paste large traces.
+      render: text
