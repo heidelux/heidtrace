@@ -1,5 +1,5 @@
-//! A small JSON reader, enough for the files written by
-//! `workloads/vllm_session.py` (`marks.json`, `requests.json`).
+//! A small JSON reader and string quoting, enough for the session files
+//! (`marks.json`, `requests.json`) and the vLLM stream.
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -28,7 +28,6 @@ impl Value {
         }
     }
 
-    #[allow(dead_code)] // used by the tests
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(s) => Some(s),
@@ -54,6 +53,25 @@ impl Value {
             Value::Arr(_) | Value::Obj(_) => String::from("..."),
         }
     }
+}
+
+/// A JSON string literal for `s`.
+pub fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 pub fn parse(text: &str) -> Result<Value, String> {

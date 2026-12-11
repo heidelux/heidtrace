@@ -2,6 +2,7 @@
 
 mod event;
 mod json;
+mod session;
 mod timeline;
 mod top;
 
@@ -12,8 +13,23 @@ const USAGE: &str = "\
 heidtrace: request-level GPU tracing for LLM inference servers
 
 Usage:
-  heidtrace top <probe.out> [options]   live view of a host-events trace
-  heidtrace timeline <run-dir>          per-iteration and per-request tables
+  heidtrace session --out <dir> [options]  start vLLM and send a fixed set of streaming requests
+  heidtrace top <probe.out> [options]      live view of a host-events trace
+  heidtrace timeline <run-dir>             per-iteration and per-request tables
+
+Options for session:
+  --mode graph|eager   CUDA Graph mode or --enforce-eager (default graph)
+  --model NAME         model to serve (default Qwen/Qwen2.5-1.5B-Instruct)
+  --port N             server port (default 18010)
+  --sequential N       requests one after another (default 4)
+  --burst N            requests at the same time (default 8)
+  --staggered N        requests started every --stagger-ms (default 8)
+  --stagger-ms N       gap between staggered requests (default 150)
+  --max-tokens N       output tokens, +8 per staggered request (default 32)
+  --start-timeout S    seconds to wait for vLLM (default 900)
+  --vllm-arg ARG       extra argument for vllm serve, can be repeated
+  The session writes vllm.log, requests.json, and marks.json to --out.
+  Under a probe, run it with TARGET_SETS_PRELOAD=1 so only vLLM gets the agent.
 
 Options for top:
   --replay          play a finished trace in its own time, skipping start-up
@@ -44,6 +60,7 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("session") => session::run(session_options(&args[1..])?),
         Some("top") => top::run(top_options(&args[1..])?),
         Some("timeline") => match &args[1..] {
             [dir] => timeline::run(&PathBuf::from(dir)),
@@ -98,6 +115,33 @@ fn top_options(args: &[String]) -> Result<top::Options, String> {
     }
     if o.file.as_os_str().is_empty() {
         return Err(format!("top needs a probe.out file\n\n{USAGE}"));
+    }
+    Ok(o)
+}
+
+fn session_options(args: &[String]) -> Result<session::Options, String> {
+    let mut o = session::Options::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        let int = |v: String| v.parse::<u64>().map_err(|_| format!("{a} needs a whole number"));
+        match a.as_str() {
+            "--out" => o.out = PathBuf::from(value()?),
+            "--mode" => o.mode = value()?,
+            "--model" => o.model = value()?,
+            "--port" => o.port = int(value()?)?.try_into().map_err(|_| "--port is too large")?,
+            "--sequential" => o.sequential = int(value()?)? as usize,
+            "--burst" => o.burst = int(value()?)? as usize,
+            "--staggered" => o.staggered = int(value()?)? as usize,
+            "--stagger-ms" => o.stagger_ms = int(value()?)?,
+            "--max-tokens" => o.max_tokens = int(value()?)? as u32,
+            "--start-timeout" => o.start_timeout = int(value()?)?,
+            "--vllm-arg" => o.vllm_args.push(value()?),
+            other => return Err(format!("unknown option {other}\n\n{USAGE}")),
+        }
+    }
+    if o.out.as_os_str().is_empty() {
+        return Err(format!("session needs --out\n\n{USAGE}"));
     }
     Ok(o)
 }

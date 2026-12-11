@@ -1,7 +1,7 @@
 //! `heidtrace timeline <run-dir>`: per-iteration and per-request tables.
 //!
 //! `<run-dir>` is the output directory of `scripts/run.sh host-events` around
-//! `workloads/vllm_session.py`, so it holds `probe.out`, `session/marks.json`,
+//! `heidtrace session`, so it holds `probe.out`, `session/marks.json`,
 //! and `session/requests.json`. The tables go to `<run-dir>/analysis/`:
 //! `iterations.csv`, `requests.csv`, and `report.md`.
 //!
