@@ -29,6 +29,9 @@ pub struct Options {
     pub plain: bool,
     pub unicode: bool,
     pub color: Option<bool>,
+    /// Print one frame per this many ms of trace time, each after a
+    /// `@frame <ns>` line, instead of following the file in real time.
+    pub frames: Option<f64>,
 }
 
 // ------------------------------------------------------------------- state --
@@ -668,6 +671,9 @@ fn open_wait(path: &PathBuf) -> io::Result<File> {
 }
 
 pub fn run(opts: Options) -> Result<(), String> {
+    if let Some(ms) = opts.frames {
+        return frames(&opts, (ms * 1e6) as u64);
+    }
     let tty = io::stdout().is_terminal() && !opts.plain;
     let file = open_wait(&opts.file).map_err(|e| format!("{}: {e}", opts.file.display()))?;
     let mut terminal = if tty { Some(ratatui::init()) } else { None };
@@ -840,6 +846,74 @@ fn follow(
             std::thread::sleep(timeout);
         }
     }
+}
+
+/// Frames at fixed steps of trace time, as the live view would have shown
+/// them at those moments, from 3 s before the first client connects. Used to
+/// record demos that line up with other logs written with CLOCK_MONOTONIC
+/// times.
+fn frames(opts: &Options, step: u64) -> Result<(), String> {
+    let open = || File::open(&opts.file).map_err(|e| format!("{}: {e}", opts.file.display()));
+    // First pass: when does serving start?
+    let mut probe = Tracker::new(1);
+    let mut names = Names::new();
+    for line in BufReader::new(open()?).lines() {
+        let Some(e) = parse_line(&line.map_err(|e| e.to_string())?) else { continue };
+        if !names.observe(&e) {
+            probe.feed(&e);
+            if probe.t_serving.is_some() {
+                break;
+            }
+        }
+    }
+    let Some(t_serving) = probe.t_serving else { return Err("no client connected in this trace".into()) };
+    let begin = t_serving.saturating_sub(3_000_000_000);
+    let file = open()?;
+    let look = Look { bx: if opts.unicode { BOX_UNICODE } else { BOX_ASCII } };
+    let color = opts.color.unwrap_or(false);
+    let run_name = opts
+        .file
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| opts.file.display().to_string());
+    let (w, h) = plain_size();
+    let mut st = Tracker::new((opts.window * 1e9) as u64);
+    let mut names = Names::new();
+    let mut next: Option<u64> = None;
+    let mut last_ts = 0u64;
+    let mut out = io::BufWriter::new(io::stdout());
+
+    let mut emit = |st: &mut Tracker, names: &mut Names, t: u64, last_ts: u64| -> Result<(), String> {
+        st.now = st.now.max(t);
+        let idle = t.saturating_sub(last_ts) as f64 / 1e9;
+        let status = if idle < 2.0 { "LIVE".to_string() } else { format!("LIVE, no events for {idle:.0} s") };
+        let f = Frame { run: &run_name, status, idle, width: w, height: h, help: None };
+        let lines = render(st, names, &look, &f);
+        let text = format!("@frame {t}\n{}", to_ansi(&lines, color));
+        out.write_all(text.as_bytes()).map_err(|e| e.to_string())
+    };
+
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let Some(e) = parse_line(&line) else { continue };
+        if names.observe(&e) {
+            continue;
+        }
+        if e.ts >= begin {
+            let t = next.get_or_insert(begin);
+            while e.ts > *t {
+                emit(&mut st, &mut names, *t, last_ts)?;
+                *t += step;
+            }
+        }
+        st.feed(&e);
+        last_ts = e.ts;
+    }
+    if let Some(t) = next {
+        emit(&mut st, &mut names, t, last_ts)?;
+    }
+    out.flush().map_err(|e| e.to_string())
 }
 
 fn plain_size() -> (u16, u16) {
