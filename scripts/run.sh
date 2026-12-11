@@ -6,7 +6,9 @@
 #   export CUDA_VISIBLE_DEVICES=1               # exactly one GPU
 #   bash scripts/run.sh <probe> <output-dir> -- <command> [args...]
 #
-# <probe> is a directory under probes/ (launch-count or host-events).
+# <probe> is a directory under probes/ (launch-count, host-events, or
+# gpu-kernels). gpu-kernels needs BPFTIME_CUDA_LATE_PTX_DIR set to the Triton
+# PTX cache (one variant per kernel name).
 #
 # On a shared machine, set HEIDTRACE_ALLOWED_GPUS (for example "1 2") so the
 # script refuses any other GPU.
@@ -49,7 +51,8 @@ case "$PROBE" in
     fi
     [ -n "${UVLOOP_SO:-}" ] || echo "warning: uvloop not found in the active environment, T1 is not traced (set UVLOOP_SO)"
     LOADER_ARGS=("$LIBCUDA" "${UVLOOP_SO:-}") ;;
-  *) echo "STOP: unknown probe '$PROBE' (launch-count or host-events)"; exit 2 ;;
+  gpu-kernels) LOADER=$ROOT/probes/gpu-kernels/gpu_kernels; LOADER_ARGS=(); DEVICE_PROBE=1 ;;
+  *) echo "STOP: unknown probe '$PROBE' (launch-count, host-events, or gpu-kernels)"; exit 2 ;;
 esac
 
 case "${CUDA_VISIBLE_DEVICES:-}" in
@@ -79,7 +82,15 @@ export LD_LIBRARY_PATH="$BUILD/attach/text_segment_transformer${LD_LIBRARY_PATH:
 # CUDA fatbin it sees into /tmp/bpftime-fatbin-work.* (hard-coded, ignores
 # TMPDIR) and tries to run cuobjdump on it. On a machine without cuobjdump
 # the copies are never removed, and one vLLM session left about 200 GB.
-export BPFTIME_CUDA_DISABLE_CUOBJDUMP=${BPFTIME_CUDA_DISABLE_CUOBJDUMP:-1}
+# Device probes are the opposite: they need the PTX to patch into the kernels,
+# so they point at the Triton PTX cache instead (which also keeps the agent out
+# of /tmp).
+if [ "${DEVICE_PROBE:-0}" = "1" ]; then
+  [ -n "${BPFTIME_CUDA_LATE_PTX_DIR:-}" ] || { echo "STOP: gpu-kernels needs BPFTIME_CUDA_LATE_PTX_DIR (Triton PTX cache, one variant per kernel name)"; exit 2; }
+  unset BPFTIME_CUDA_DISABLE_CUOBJDUMP
+else
+  export BPFTIME_CUDA_DISABLE_CUOBJDUMP=${BPFTIME_CUDA_DISABLE_CUOBJDUMP:-1}
+fi
 tmp_before=$(find /tmp -maxdepth 1 -name 'bpftime-fatbin-work.*' -user "$USER" 2>/dev/null | wc -l)
 
 LD_PRELOAD="$SERVER_SO" "$LOADER" "${LOADER_ARGS[@]}" >"$OUT/probe.out" 2>"$OUT/probe.log" &
@@ -111,11 +122,21 @@ if [ "$PROBE" = host-events ]; then
     echo "live view: build the CLI with scripts/build-cli.sh, then run heidtrace top $OUT/probe.out"
   fi
 fi
+if [ "$PROBE" = gpu-kernels ]; then
+  echo "device probe: counters are written to $OUT/probe.out, one line per second"
+fi
 
-# libcuda is preloaded together with the agent. PyTorch normally opens
-# libcuda later with dlopen; preloading makes sure the library is already
-# mapped when the agent installs the uprobes.
-export BPFTIME_PRELOAD="$AGENT_SO:$LIBCUDA"
+# For host probes, libcuda is preloaded together with the agent: PyTorch opens
+# libcuda later with dlopen, and preloading makes sure it is already mapped
+# when the agent installs the uprobes. Device probes load their kernels with
+# cuModuleLoadData through BPFTIME_CUDA_LATE_PTX_DIR, so they need only the
+# agent, and it must live in exactly one process (set
+# VLLM_ENABLE_V1_MULTIPROCESSING=0 on the target).
+if [ "${DEVICE_PROBE:-0}" = "1" ]; then
+  export BPFTIME_PRELOAD="$AGENT_SO"
+else
+  export BPFTIME_PRELOAD="$AGENT_SO:$LIBCUDA"
+fi
 if [ "${TARGET_SETS_PRELOAD:-0}" = "1" ]; then
   "$@" >"$OUT/target.log" 2>&1
 else

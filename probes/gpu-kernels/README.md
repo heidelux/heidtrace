@@ -29,9 +29,16 @@ the kernel arguments), CUDA Graph mode, and `vllm serve`.
   name must have exactly one PTX file there.
 - GPU programs must be named `cuda__*`, otherwise bpftime skips them.
 
-`scripts/run.sh` does not start device probes yet. The loader prints the
-summed counters once per second:
+Build the probe, then run it under `scripts/run.sh` like the host probes. The
+loader prints the summed per-thread counters once per second to `probe.out`:
 
 ```bash
 make -C probes/gpu-kernels BPFTIME_SRC=$BPFTIME_SRC
+export BPFTIME_CUDA_LATE_PTX_DIR=/path/to/triton/cache
+bash scripts/run.sh gpu-kernels out/gpu -- vllm serve ...
 ```
+
+`run.sh` requires `BPFTIME_CUDA_LATE_PTX_DIR`, unloads
+`BPFTIME_CUDA_DISABLE_CUOBJDUMP`, and preloads only the agent (no `libcuda`),
+so the agent lives in exactly one process. The target must run single-process
+(`VLLM_ENABLE_V1_MULTIPROCESSING=0`).
