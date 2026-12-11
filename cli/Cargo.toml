@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Live view and timeline analysis for heidtrace host-events traces"
 publish = false
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 ratatui = "0.29"

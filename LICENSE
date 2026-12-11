@@ -1,0 +1,12 @@
+heidtrace is licensed in two parts.
+
+- The eBPF probes and their loaders in probes/ are licensed under the
+  GNU General Public License version 2 (GPL-2.0). See LICENSES/GPL-2.0.txt.
+  The eBPF programs declare GPL because GPL-only helpers require it.
+- Everything else (the CLI in cli/, scripts/, docs/) is licensed under
+  either of the MIT License (LICENSES/MIT.txt) or the Apache License,
+  Version 2.0 (LICENSES/Apache-2.0.txt), at your option.
+
+Files carry an SPDX-License-Identifier line where the license differs from
+this default. The patch in patches/ applies to bpftime and follows the
+bpftime license (MIT).
