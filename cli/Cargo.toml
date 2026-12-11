@@ -1,0 +1,15 @@
+[package]
+name = "heidtrace"
+version = "0.1.0"
+edition = "2021"
+description = "Live view and timeline analysis for heidtrace host-events traces"
+publish = false
+
+[dependencies]
+ratatui = "0.29"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

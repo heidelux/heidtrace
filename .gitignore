@@ -1,6 +1,8 @@
 # Build products
 .output/
 probes/launch-count/launch_count
+probes/host-events/host_events
+cli/target/
 *.o
 *.a
 *.so
