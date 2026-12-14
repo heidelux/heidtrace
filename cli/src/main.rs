@@ -5,8 +5,10 @@
 mod chat;
 mod dl;
 mod event;
+mod fatbin;
 mod gpu;
 mod json;
+mod kernel_map;
 mod launch_mix;
 mod nvml;
 mod serve;
@@ -25,6 +27,7 @@ heidtrace: eBPF observability for LLM inference, inside the GPU and on the host
 Usage:
   Look at a GPU (no probes, no root, any NVIDIA GPU):
   heidtrace gpu [options]                  live device counters: utilisation, memory, clocks, power, PCIe
+  heidtrace kernel-map [paths] [options]   which kernels of the inference stack can carry a device probe
 
   Trace an inference server (under scripts/run.sh):
   heidtrace top <probe.out> [options]      live view of a trace: engine steps, requests, or GPU kernels
@@ -46,6 +49,16 @@ Options for gpu:
   --quiet              record only (needs --csv); stops on Ctrl-C or SIGTERM
   --no-pcie            skip PCIe throughput (each read takes about 20 ms)
   --plain, --unicode, --color, --no-color as for top
+
+Options for kernel-map:
+  [paths]              files or directories to scan (default: site-packages of --python)
+  --python PATH        Python whose site-packages to scan (default python)
+  --arch sm_XY         target architecture (default: the first visible GPU)
+  --triton-cache DIR   Triton cache with .ptx files (default TRITON_CACHE_DIR or ~/.triton/cache)
+  --no-triton          skip the Triton cache
+  --kernels            list every kernel that can carry a device probe
+  --grep TEXT          list only kernels whose name contains TEXT
+  --markdown FILE      also write the map as Markdown, for an issue or the docs
 
 Options for session:
   --mode graph|eager   CUDA Graph mode or --enforce-eager (default graph)
@@ -121,6 +134,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("launch-mix") => launch_mix::run(launch_mix_options(&args[1..])?),
         Some("startup") => startup::run(startup_options(&args[1..])?),
         Some("gpu") => gpu::run(gpu_options(&args[1..])?),
+        Some("kernel-map") => kernel_map::run(kernel_map_options(&args[1..])?),
         Some("timeline") => match &args[1..] {
             [dir] => timeline::run(&PathBuf::from(dir)),
             _ => Err(format!("timeline takes one run directory\n\n{USAGE}")),
@@ -348,6 +362,49 @@ fn startup_options(args: &[String]) -> Result<startup::Options, String> {
             "--python" => o.python = it.next().cloned().ok_or("--python needs a path")?,
             "--no-vllm" => o.vllm = false,
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
+        }
+    }
+    Ok(o)
+}
+
+fn kernel_map_options(args: &[String]) -> Result<kernel_map::Options, String> {
+    let mut o = kernel_map::Options {
+        paths: Vec::new(),
+        python: None,
+        triton: None,
+        no_triton: false,
+        arch: None,
+        kernels: false,
+        grep: None,
+        markdown: None,
+        unicode: false,
+        color: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--python" => o.python = Some(value()?),
+            "--triton-cache" => o.triton = Some(PathBuf::from(value()?)),
+            "--no-triton" => o.no_triton = true,
+            "--arch" => {
+                let v = value()?;
+                let digits = v.trim_start_matches("sm_").trim_start_matches("compute_");
+                o.arch = Some(
+                    digits
+                        .replace('.', "")
+                        .parse()
+                        .map_err(|_| "--arch needs an architecture such as sm_90 or 9.0")?,
+                );
+            }
+            "--kernels" => o.kernels = true,
+            "--grep" => o.grep = Some(value()?),
+            "--markdown" => o.markdown = Some(PathBuf::from(value()?)),
+            "--unicode" => o.unicode = true,
+            "--color" => o.color = Some(true),
+            "--no-color" => o.color = Some(false),
+            s if s.starts_with("--") => return Err(format!("unknown option {s}\n\n{USAGE}")),
+            s => o.paths.push(PathBuf::from(s)),
         }
     }
     Ok(o)
