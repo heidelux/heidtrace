@@ -12,8 +12,8 @@ host can read.
 
 | Point | Kernel | What it records | Status |
 |---|---|---|---|
-| G1 | attention (`kernel_unified_attention_2d` and `_3d`, plus `reduce_segments`) | start and end of each thread block, and the sequence it works on | prototype counts every exit; per-block timing in progress |
-| G2 | KV cache write (`reshape_and_cache_kernel_flash`) | tokens written for each sequence | prototype counts every exit; per-sequence count in progress |
+| G1 | attention (`kernel_unified_attention_2d` and `_3d`; `reduce_segments` later) | start, end, and SM of each thread block; later the sequence it works on | v2 records block time, SM, and launches (not yet run on a GPU); v1 thread exit counts ran on a T4 |
+| G2 | KV cache write (`reshape_and_cache_kernel_flash`) | start, end, and SM of each block; later the tokens written per sequence | as G1 |
 
 A kernel can be probed only if its PTX is available when it loads.
 
@@ -39,9 +39,13 @@ GPU when it loads. On the Tesla T4 (sm_75) the map is:
 | cuBLAS / cuBLASLt (GEMM) | sm_120 only (plus one sm_52 kernel) | no |
 | vLLM `_C`, `_moe_C` | sm_89 / sm_90 (plus one sm_52 kernel) | no |
 
+`heidtrace kernel-map` builds this map for any GPU from the libraries in a
+Python environment and the Triton cache, without the CUDA toolkit.
+
 This map is the open direction of the project: finding more kernels that carry
-usable PTX on the GPUs people actually run. On newer GPUs (sm_80 and later)
-more prebuilt libraries ship PTX, so more of their kernels should be probe-able.
+usable PTX on the GPUs people actually run. Prebuilt libraries choose their
+PTX targets per release, so the map on sm_80 and later may look different;
+nobody has checked yet.
 A map for another GPU is the most useful kind of contribution, see the README
 "Help wanted".
 

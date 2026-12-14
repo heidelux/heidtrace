@@ -8,14 +8,15 @@ one GPU with one server, so most of the useful work is still ahead of us.
 ## The two most useful contributions
 
 1. **Run it on a different GPU or server.** The biggest unknown is which
-   kernels can be probed on which hardware. Open a
-   [new result](https://github.com/heidelux/heidtrace/issues/new?template=new-result.yml)
-   with your GPU, server, and what you saw. A one-line map of which libraries
-   ship usable PTX on your GPU is already valuable.
+   kernels can be probed on which hardware. `heidtrace doctor` and
+   `heidtrace kernel-map` answer that in a few minutes without bpftime or
+   root. Follow [docs/contributing-a-gpu.md](docs/contributing-a-gpu.md) and
+   open a [GPU report](https://github.com/heidelux/heidtrace/issues/new?template=new-result.yml).
 2. **Add a device probe for a new kernel.** `probes/gpu-kernels/` attaches to
-   the vLLM Triton attention and KV-cache kernels (G1, G2). More kernels
-   (GEMM, MoE, sampling) are the open direction. See
-   [docs/probes.md](docs/probes.md) for what can and cannot be probed so far.
+   the vLLM Triton attention and KV-cache kernels (G1, G2). Adding a kernel
+   is four small edits ([probes/gpu-kernels](probes/gpu-kernels/README.md#adding-a-kernel)).
+   More kernels (MoE, sampling, FlashInfer) and the rest of
+   [docs/roadmap.md](docs/roadmap.md) are the open direction.
 
 Bug reports and CLI improvements are welcome too.
 
@@ -44,7 +45,12 @@ ship with bpftime, so set `BPFTIME_SRC` to a bpftime checkout.
   status wording ("as far as we know" for any "first" claim), and no result
   numbers that were not actually measured.
 - Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` in
-  `cli/`.
+  `cli/`. For probe changes, `bash scripts/ci-probes.sh` compiles every probe
+  without a bpftime checkout.
+- CI runs the same checks on every push and pull request, plus a smoke test
+  of the CLI on a machine without a GPU and a kernel map of a real NVIDIA
+  library. CI has no GPU, so probes are compiled there but run only by
+  people with hardware: say in the PR which GPU you ran it on.
 - Do not commit large traces, model weights, credentials, or SSH details.
 
 ## License

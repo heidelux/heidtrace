@@ -1,54 +1,62 @@
-name: New GPU or server result
-description: Report a run on hardware heidtrace has not been tested on yet
-title: "[result] "
+name: GPU report
+description: Results from a GPU or server heidtrace has not been tested on yet
+title: "[gpu] "
 labels: ["result"]
 body:
   - type: markdown
     attributes:
       value: |
-        The most useful contribution is a run on a new GPU or server. Even a map of
-        which libraries ship usable PTX is valuable.
+        Thanks! The quickest useful report is level 1 of
+        [docs/contributing-a-gpu.md](https://github.com/heidelux/heidtrace/blob/main/docs/contributing-a-gpu.md):
+        `heidtrace doctor --markdown doctor.md` and `heidtrace kernel-map --markdown map.md`,
+        run in the environment you serve from after the server has run once.
+        Please do not paste model weights, large traces, host names, or credentials.
   - type: input
     id: gpu
     attributes:
-      label: GPU and driver
-      placeholder: "NVIDIA A100 (sm_80), driver 560.x"
+      label: GPU
+      placeholder: "NVIDIA H100 80GB HBM3 (sm_90)"
     validations:
       required: true
   - type: input
     id: server
     attributes:
       label: Server and model
-      placeholder: "vLLM 0.11.0, Qwen2.5-1.5B-Instruct"
+      placeholder: "vLLM 0.11.0, Qwen2.5-7B-Instruct"
     validations:
       required: true
   - type: dropdown
-    id: kind
+    id: level
     attributes:
-      label: What did you run
+      label: How far did you get
       options:
-        - Host probes (T1 to T5) on vLLM
-        - Device probes (G1, G2) in Triton kernels
-        - Both
+        - "Level 1: doctor and kernel-map"
+        - "Level 2: host probes (T1 to T5) on a serving run"
+        - "Level 3: device probes (G1, G2) in Triton kernels"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: heidtrace doctor
+      description: Paste doctor.md.
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: map
+    attributes:
+      label: heidtrace kernel-map
+      description: Paste map.md, or attach it if it is long.
+      render: markdown
   - type: textarea
     id: result
     attributes:
       label: What you saw
-      description: Which probes fired, whether the output matched a baseline, and anything unexpected.
-    validations:
-      required: true
-  - type: textarea
-    id: ptx
-    attributes:
-      label: PTX map
-      description: For each library (Triton, PyTorch, cuBLAS, the vLLM _C extension), which kernels carried usable PTX for this GPU.
-      placeholder: |
-        - Triton kernels: yes, in the Triton cache
-        - PyTorch libtorch_cuda.so: none
-        - cuBLAS: sm_90 present
+      description: For levels 2 and 3, which probes fired, whether the output matched a run without probes, the report or kernel view, and anything unexpected. A failure is a result too.
   - type: textarea
     id: logs
     attributes:
-      label: Counters or output
-      description: Summarized counters or relevant lines. Do not paste large traces.
+      label: Output
+      description: probe.out of a device probe run (one line per kernel per second), report.md, or error messages.
       render: text
