@@ -63,7 +63,7 @@ impl Default for Options {
 // ---------------------------------------------------------------- system --
 
 /// The few libc calls the session needs, without extra crates.
-mod sys {
+pub mod sys {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[repr(C)]

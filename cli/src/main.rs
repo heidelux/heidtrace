@@ -1,9 +1,14 @@
-//! heidtrace: run vLLM sessions, follow host-events traces live, and analyse them.
+//! heidtrace: eBPF observability for LLM inference on the GPU. Run vLLM
+//! sessions, watch the device and the engine live, map which kernels can be
+//! probed, and analyse traces.
 
 mod chat;
+mod dl;
 mod event;
+mod gpu;
 mod json;
 mod launch_mix;
+mod nvml;
 mod serve;
 mod session;
 mod startup;
@@ -15,17 +20,32 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-heidtrace: request-level GPU tracing for LLM inference servers
+heidtrace: eBPF observability for LLM inference, inside the GPU and on the host
 
 Usage:
+  Look at a GPU (no probes, no root, any NVIDIA GPU):
+  heidtrace gpu [options]                  live device counters: utilisation, memory, clocks, power, PCIe
+
+  Trace an inference server (under scripts/run.sh):
+  heidtrace top <probe.out> [options]      live view of a trace: engine steps, requests, or GPU kernels
+  heidtrace timeline <run-dir>             per-iteration and per-request tables
   heidtrace session --out <dir> [options]  start vLLM and send a fixed set of streaming requests
   heidtrace serve --out <dir> [options]    start vLLM and keep it running until Ctrl-C
   heidtrace chat [options] [prompt...]     send prompts to vLLM and print the streamed answers
-  heidtrace top <probe.out> [options]      live view of a host-events trace
-  heidtrace timeline <run-dir>             per-iteration and per-request tables
+
+  Check the probes:
   heidtrace launch-mix [options]           known mix of CUDA launches to check the probes
   heidtrace launch-mix --check <run-dir>   compare its counts with the launch-count probe
   heidtrace startup [options]              time import torch and CUDA start, with and without the agent
+
+Options for gpu:
+  --interval S         seconds between samples (default 1)
+  --gpu N[,N]          NVML indices (default: CUDA_VISIBLE_DEVICES, or all)
+  --once               print one snapshot and exit
+  --csv FILE           write every sample with its CLOCK_MONOTONIC time
+  --quiet              record only (needs --csv); stops on Ctrl-C or SIGTERM
+  --no-pcie            skip PCIe throughput (each read takes about 20 ms)
+  --plain, --unicode, --color, --no-color as for top
 
 Options for session:
   --mode graph|eager   CUDA Graph mode or --enforce-eager (default graph)
@@ -100,6 +120,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("chat") => chat::run(chat_options(&args[1..])?),
         Some("launch-mix") => launch_mix::run(launch_mix_options(&args[1..])?),
         Some("startup") => startup::run(startup_options(&args[1..])?),
+        Some("gpu") => gpu::run(gpu_options(&args[1..])?),
         Some("timeline") => match &args[1..] {
             [dir] => timeline::run(&PathBuf::from(dir)),
             _ => Err(format!("timeline takes one run directory\n\n{USAGE}")),
@@ -266,6 +287,52 @@ fn launch_mix_options(args: &[String]) -> Result<launch_mix::Options, String> {
             "--check" => o.check = Some(PathBuf::from(value()?)),
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
         }
+    }
+    Ok(o)
+}
+
+fn gpu_options(args: &[String]) -> Result<gpu::Options, String> {
+    let mut o = gpu::Options {
+        interval: 1.0,
+        once: false,
+        csv: None,
+        quiet: false,
+        gpus: Vec::new(),
+        pcie: true,
+        plain: false,
+        unicode: false,
+        color: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--interval" => {
+                o.interval = value()?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| *x > 0.0)
+                    .ok_or("--interval needs a positive number of seconds")?
+            }
+            "--once" => o.once = true,
+            "--csv" => o.csv = Some(PathBuf::from(value()?)),
+            "--quiet" => o.quiet = true,
+            "--gpu" => {
+                for g in value()?.split(',') {
+                    o.gpus
+                        .push(g.trim().parse().map_err(|_| "--gpu needs GPU numbers")?);
+                }
+            }
+            "--no-pcie" => o.pcie = false,
+            "--plain" => o.plain = true,
+            "--unicode" => o.unicode = true,
+            "--color" => o.color = Some(true),
+            "--no-color" => o.color = Some(false),
+            other => return Err(format!("unknown option {other}\n\n{USAGE}")),
+        }
+    }
+    if o.quiet && o.csv.is_none() {
+        return Err("gpu --quiet needs --csv".into());
     }
     Ok(o)
 }
