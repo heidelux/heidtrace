@@ -29,11 +29,12 @@ for dir in "$ROOT"/probes/*/; do
   out="$dir/.output"
   mkdir -p "$out"
   echo "== $name"
-  if clang -g -O2 -Wall -target bpf -D__TARGET_ARCH_"$ARCH" \
+  # vmlinux.h from bpftool has anonymous members clang warns about.
+  if clang -g -O2 -Wall -Wno-missing-declarations -target bpf -D__TARGET_ARCH_"$ARCH" \
        -I"$WORK" -I"$dir" -c "$dir/$app.bpf.c" -o "$out/$app.bpf.o" &&
      "$BPFTOOL" gen skeleton "$out/$app.bpf.o" >"$out/$app.skel.h" &&
      cc -g -Wall -I"$out" -I"$dir" "$dir/$app.c" -o "$WORK/$app" -lbpf -lelf -lz; then
-    progs=$(llvm-objdump -h "$out/$app.bpf.o" 2>/dev/null | grep -cE ' (k|kret|u|uret)probe/' || true)
+    progs=$(llvm-objdump -h "$out/$app.bpf.o" 2>/dev/null | grep -cE ' (kretprobe|kprobe|uretprobe|uprobe)' || true)
     echo "   ok: $progs probe sections"
   else
     echo "   FAILED"

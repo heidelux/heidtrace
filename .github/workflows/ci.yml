@@ -16,7 +16,7 @@ jobs:
       run:
         working-directory: cli
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -27,7 +27,7 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: heidtrace-linux-x86_64
           path: cli/target/release/heidtrace
@@ -38,7 +38,7 @@ jobs:
     needs: cli
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: heidtrace-linux-x86_64
       - name: Commands start and fail cleanly without a GPU
@@ -67,7 +67,7 @@ jobs:
     name: Probes compile (clang BPF, bpftool skeleton, loaders)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install clang, libbpf, and bpftool
         run: |
           sudo apt-get update -q
@@ -85,6 +85,6 @@ jobs:
     name: Shell scripts (bash -n, shellcheck errors)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: for f in scripts/*.sh; do bash -n "$f"; done
       - run: shellcheck -S error scripts/*.sh
