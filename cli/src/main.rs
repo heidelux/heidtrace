@@ -4,6 +4,7 @@
 
 mod chat;
 mod dl;
+mod doctor;
 mod event;
 mod fatbin;
 mod gpu;
@@ -28,6 +29,7 @@ Usage:
   Look at a GPU (no probes, no root, any NVIDIA GPU):
   heidtrace gpu [options]                  live device counters: utilisation, memory, clocks, power, PCIe
   heidtrace kernel-map [paths] [options]   which kernels of the inference stack can carry a device probe
+  heidtrace doctor [options]               check this machine for heidtrace and write a report
 
   Trace an inference server (under scripts/run.sh):
   heidtrace top <probe.out> [options]      live view of a trace: engine steps, requests, or GPU kernels
@@ -59,6 +61,10 @@ Options for kernel-map:
   --kernels            list every kernel that can carry a device probe
   --grep TEXT          list only kernels whose name contains TEXT
   --markdown FILE      also write the map as Markdown, for an issue or the docs
+
+Options for doctor:
+  --python PATH        Python of the inference stack (default python)
+  --markdown FILE      also write the report as Markdown
 
 Options for session:
   --mode graph|eager   CUDA Graph mode or --enforce-eager (default graph)
@@ -134,6 +140,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("launch-mix") => launch_mix::run(launch_mix_options(&args[1..])?),
         Some("startup") => startup::run(startup_options(&args[1..])?),
         Some("gpu") => gpu::run(gpu_options(&args[1..])?),
+        Some("doctor") => doctor::run(doctor_options(&args[1..])?),
         Some("kernel-map") => kernel_map::run(kernel_map_options(&args[1..])?),
         Some("timeline") => match &args[1..] {
             [dir] => timeline::run(&PathBuf::from(dir)),
@@ -405,6 +412,28 @@ fn kernel_map_options(args: &[String]) -> Result<kernel_map::Options, String> {
             "--no-color" => o.color = Some(false),
             s if s.starts_with("--") => return Err(format!("unknown option {s}\n\n{USAGE}")),
             s => o.paths.push(PathBuf::from(s)),
+        }
+    }
+    Ok(o)
+}
+
+fn doctor_options(args: &[String]) -> Result<doctor::Options, String> {
+    let mut o = doctor::Options {
+        python: "python".into(),
+        markdown: None,
+        unicode: false,
+        color: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--python" => o.python = value()?,
+            "--markdown" => o.markdown = Some(PathBuf::from(value()?)),
+            "--unicode" => o.unicode = true,
+            "--color" => o.color = Some(true),
+            "--no-color" => o.color = Some(false),
+            other => return Err(format!("unknown option {other}\n\n{USAGE}")),
         }
     }
     Ok(o)
