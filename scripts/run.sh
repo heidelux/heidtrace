@@ -21,6 +21,7 @@
 # Output in <output-dir>:
 #   probe.out   what the loader prints (counts or events, see the probe README)
 #   probe.log   attach messages from the loader
+#   gpu.csv     NVML device counters on the trace clock (when heidtrace is on PATH)
 #   target.log  output of the traced command
 #
 # This script only stops the probe process it started itself.
@@ -96,10 +97,23 @@ tmp_before=$(find /tmp -maxdepth 1 -name 'bpftime-fatbin-work.*' -user "$USER" 2
 LD_PRELOAD="$SERVER_SO" "$LOADER" "${LOADER_ARGS[@]}" >"$OUT/probe.out" 2>"$OUT/probe.log" &
 probe_pid=$!
 
+# Device counters (NVML) on the trace clock, read by heidtrace top. Only this
+# script's own recorder is stopped. HEIDTRACE_GPU_CSV=0 turns it off.
+gpu_pid=
+if [ "${HEIDTRACE_GPU_CSV:-1}" = 1 ] && command -v heidtrace >/dev/null; then
+  heidtrace gpu --csv "$OUT/gpu.csv" --quiet --interval "${HEIDTRACE_GPU_INTERVAL:-0.2}" \
+    >"$OUT/gpu.log" 2>&1 &
+  gpu_pid=$!
+fi
+
 stop_probe() {
   if kill -0 "$probe_pid" 2>/dev/null; then
     kill -INT "$probe_pid"
     wait "$probe_pid" 2>/dev/null
+  fi
+  if [ -n "$gpu_pid" ] && kill -0 "$gpu_pid" 2>/dev/null; then
+    kill -INT "$gpu_pid"
+    wait "$gpu_pid" 2>/dev/null
   fi
 }
 trap stop_probe EXIT
@@ -115,15 +129,12 @@ if ! grep -q '^ready:' "$OUT/probe.log" 2>/dev/null; then
   exit 1
 fi
 grep -E '^(ready|skip)' "$OUT/probe.log"
-if [ "$PROBE" = host-events ]; then
+if [ "$PROBE" != launch-count ]; then
   if command -v heidtrace >/dev/null; then
     echo "live view: heidtrace top $OUT/probe.out"
   else
     echo "live view: build the CLI with scripts/build-cli.sh, then run heidtrace top $OUT/probe.out"
   fi
-fi
-if [ "$PROBE" = gpu-kernels ]; then
-  echo "device probe: counters are written to $OUT/probe.out, one line per second"
 fi
 
 # For host probes, libcuda is preloaded together with the agent: PyTorch opens
