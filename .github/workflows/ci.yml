@@ -3,14 +3,18 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
-defaults:
-  run:
-    working-directory: cli
+permissions:
+  contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
+  cli:
+    name: CLI (fmt, clippy, test, build)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: cli
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -23,3 +27,64 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heidtrace-linux-x86_64
+          path: cli/target/release/heidtrace
+          retention-days: 14
+
+  smoke:
+    name: Smoke test on a machine without a GPU
+    needs: cli
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: heidtrace-linux-x86_64
+      - name: Commands start and fail cleanly without a GPU
+        run: |
+          chmod +x heidtrace
+          ./heidtrace --version
+          ./heidtrace --help > /dev/null
+          # doctor reports a missing GPU as a failed check, not a crash
+          ./heidtrace doctor --python python3 --no-color --markdown doctor.md
+          grep -q "NVML" doctor.md
+          # gpu must say that NVML is missing and exit with an error
+          if ./heidtrace gpu --once 2> gpu.err; then exit 1; fi
+          grep -q "libnvidia-ml" gpu.err
+      - name: kernel-map reads real CUDA fat binaries
+        run: |
+          # A small NVIDIA wheel with GPU kernels; downloaded, never installed.
+          python3 -m pip download --no-deps --quiet -d wheels nvidia-curand-cu12
+          mkdir lib && (cd lib && unzip -q ../wheels/*.whl)
+          for arch in sm_75 sm_90; do
+            ./heidtrace kernel-map lib --arch "$arch" --no-triton --no-color --markdown "map-$arch.md"
+          done
+          grep -q "kernels can carry a device probe" map-sm_90.md
+          { echo "## kernel-map on nvidia-curand-cu12"; cat map-sm_75.md map-sm_90.md; } >> "$GITHUB_STEP_SUMMARY"
+
+  probes:
+    name: Probes compile (clang BPF, bpftool skeleton, loaders)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang, libbpf, and bpftool
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang llvm libbpf-dev libelf-dev zlib1g-dev
+          sudo apt-get install -y -q "linux-tools-$(uname -r)" linux-tools-common \
+            || sudo apt-get install -y -q linux-tools-generic
+          bpftool version || ls /usr/lib/linux-tools*/bpftool
+      - name: Compile every probe
+        run: |
+          BPFTOOL=$(command -v bpftool || ls /usr/lib/linux-tools*/bpftool | head -1)
+          sudo "$BPFTOOL" btf dump file /sys/kernel/btf/vmlinux format c > vmlinux.h
+          BPFTOOL="$BPFTOOL" VMLINUX="$PWD/vmlinux.h" bash scripts/ci-probes.sh
+
+  scripts:
+    name: Shell scripts (bash -n, shellcheck errors)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: for f in scripts/*.sh; do bash -n "$f"; done
+      - run: shellcheck -S error scripts/*.sh
