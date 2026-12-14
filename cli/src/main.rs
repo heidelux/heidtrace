@@ -9,6 +9,7 @@ mod session;
 mod startup;
 mod timeline;
 mod top;
+mod view;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
