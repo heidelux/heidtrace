@@ -21,7 +21,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::event::{parse_line, Event, Kind, Names};
-use crate::view::{avg, c, cs, fmt, pct, plain_size, thousands, to_ansi, Cell, Look, BOX_ASCII, BOX_UNICODE};
+use crate::gpu::{self, GpuCsv, Sample};
+use crate::view::{
+    avg, c, cs, fmt, pct, plain_size, thousands, to_ansi, Cell, Look, BOX_ASCII, BOX_UNICODE,
+};
 
 pub struct Options {
     pub file: PathBuf,
@@ -272,6 +275,7 @@ struct Frame<'a> {
     width: u16,
     height: u16,
     help: Option<&'a str>,
+    gpu: Option<Sample>,
 }
 
 fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Line<'static>> {
@@ -322,7 +326,10 @@ fn render(st: &mut Tracker, names: &mut Names, look: &Look, f: &Frame) -> Vec<Li
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::raw(""),
+        match &f.gpu {
+            Some(s) => gpu::strip(s, look.bx[0] != "+"),
+            None => Line::raw(""),
+        },
     ];
 
     // ---- engine summary
@@ -599,12 +606,44 @@ pub fn run(opts: Options) -> Result<(), String> {
     }
     let tty = io::stdout().is_terminal() && !opts.plain;
     let file = open_wait(&opts.file).map_err(|e| format!("{}: {e}", opts.file.display()))?;
+    if is_device_trace(&opts.file) {
+        return crate::devprobe::run(crate::devprobe::Options {
+            file: &opts.file,
+            interval: opts.interval,
+            window: opts.window,
+            replay: opts.replay,
+            speed: opts.speed,
+            plain: opts.plain,
+            unicode: opts.unicode,
+            color: opts.color,
+        });
+    }
     let mut terminal = if tty { Some(ratatui::init()) } else { None };
     let result = follow(&opts, file, terminal.as_mut(), tty);
     if terminal.is_some() {
         ratatui::restore();
     }
     result
+}
+
+/// Was this file written by the gpu-kernels device probe? Its loader prints
+/// `gk-format` first. Waits briefly for the first line of a new file.
+fn is_device_trace(path: &std::path::Path) -> bool {
+    for _ in 0..20 {
+        if let Ok(f) = File::open(path) {
+            let mut first = String::new();
+            if BufReader::new(f).read_line(&mut first).is_ok() && first.ends_with('\n') {
+                return first.starts_with("gk-format") || first.starts_with("gk ");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+/// The `gpu.csv` that scripts/run.sh records next to probe.out.
+fn gpu_csv(trace: &std::path::Path) -> Option<GpuCsv> {
+    GpuCsv::open(&trace.parent()?.join("gpu.csv"))
 }
 
 fn follow(
@@ -632,6 +671,7 @@ fn follow(
     let help_live = "q quit";
 
     let mut reader = BufReader::new(file);
+    let mut gpus = gpu_csv(&opts.file);
     let mut st = Tracker::new((opts.window * 1e9) as u64);
     let mut names = Names::new();
     let mut carry = String::new();
@@ -725,6 +765,7 @@ fn follow(
         let wanted = tty || !opts.replay || st.t_serving.is_some();
         if due && wanted {
             last_draw = Some(Instant::now());
+            let gpu_now = gpus.as_mut().and_then(|g| g.at(st.now));
             let help = if !tty {
                 None
             } else if opts.replay {
@@ -742,6 +783,7 @@ fn follow(
                         width: area.width,
                         height: area.height,
                         help,
+                        gpu: gpu_now.clone(),
                     };
                     let lines = render(&mut st, &mut names, &look, &f);
                     frame.render_widget(Paragraph::new(lines), area);
@@ -756,6 +798,7 @@ fn follow(
                     width: w,
                     height: h,
                     help,
+                    gpu: gpu_now.clone(),
                 };
                 let lines = render(&mut st, &mut names, &look, &f);
                 let text = to_ansi(&lines, color) + &"-".repeat(40) + "\n";
@@ -863,6 +906,7 @@ fn frames(opts: &Options, step: u64) -> Result<(), String> {
     let mut next: Option<u64> = None;
     let mut last_ts = 0u64;
     let mut out = io::BufWriter::new(io::stdout());
+    let mut gpus = gpu_csv(&opts.file);
 
     let mut emit =
         |st: &mut Tracker, names: &mut Names, t: u64, last_ts: u64| -> Result<(), String> {
@@ -880,6 +924,7 @@ fn frames(opts: &Options, step: u64) -> Result<(), String> {
                 width: w,
                 height: h,
                 help: None,
+                gpu: gpus.as_mut().and_then(|g| g.at(t)),
             };
             let lines = render(st, names, &look, &f);
             let text = format!("@frame {t}\n{}", to_ansi(&lines, color));
@@ -907,4 +952,3 @@ fn frames(opts: &Options, step: u64) -> Result<(), String> {
     }
     out.flush().map_err(|e| e.to_string())
 }
-

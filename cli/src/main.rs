@@ -3,6 +3,7 @@
 //! probed, and analyse traces.
 
 mod chat;
+mod devprobe;
 mod dl;
 mod doctor;
 mod event;
@@ -115,6 +116,9 @@ Options for top:
   --frames MS       print one frame per MS of trace time, for recordings
 
 Keys in the live view: q quit, p pause, + faster, - slower (replay only).
+top shows the host view for host-events traces and the kernel view for
+gpu-kernels traces. With a gpu.csv next to the trace (scripts/run.sh records
+one), both add a line with the device counters at the same moment.
 
 timeline reads <run-dir>/probe.out and <run-dir>/session/{marks,requests}.json
 and writes iterations.csv, requests.csv, and report.md to <run-dir>/analysis/.
