@@ -2,7 +2,7 @@
 name = "heidtrace"
 version = "0.1.0"
 edition = "2021"
-description = "Command-line tool for heidtrace: request-level GPU tracing for LLM inference servers"
+description = "eBPF observability for LLM inference: device probes inside GPU kernels, host probes in the server, and the tools around them"
 repository = "https://github.com/heidelux/heidtrace"
 publish = false
 license = "MIT OR Apache-2.0"
