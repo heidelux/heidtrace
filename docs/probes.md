@@ -40,7 +40,10 @@ GPU when it loads. On the Tesla T4 (sm_75) the map is:
 | vLLM `_C`, `_moe_C` | sm_89 / sm_90 (plus one sm_52 kernel) | no |
 
 `heidtrace kernel-map` builds this map for any GPU from the libraries in a
-Python environment and the Triton cache, without the CUDA toolkit.
+Python environment and the Triton cache, without the CUDA toolkit. CI maps
+the `nvidia-curand-cu12` wheel on every push: its `libcurand.so.10` carries
+machine code for 13 architectures (sm_50 to sm_121) but PTX only for sm_121,
+the same pattern as cuBLAS above.
 
 This map is the open direction of the project: finding more kernels that carry
 usable PTX on the GPUs people actually run. Prebuilt libraries choose their
