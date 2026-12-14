@@ -2,6 +2,7 @@
 .output/
 probes/launch-count/launch_count
 probes/host-events/host_events
+probes/gpu-kernels/gpu_kernels
 cli/target/
 *.o
 *.a
