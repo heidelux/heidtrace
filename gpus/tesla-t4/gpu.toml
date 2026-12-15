@@ -17,7 +17,7 @@ state = "verified"
 # One line per level once it ran: "YYYY-MM-DD: what ran and how it went".
 kernel_map = "2026-12-15: 600 of about 54,380 kernels carry usable PTX; of the kernels vLLM runs, only the Triton ones (kernel-map.md)"
 host_probes = "2026-12-10: T1 to T5, eager and graph, token sums match the clients"
-device_probes = "2026-12-11: v1 thread counts in G1 and G2, eager, one process, output unchanged; v2 not run yet"
+device_probes = "2026-12-15: v3 kernel time, grid, block time, SM in all four Triton kernels, eager, one process, output unchanged"
 
 [notes]
 why = "The reference GPU: the baseline was built and checked here, so nothing is overridden."

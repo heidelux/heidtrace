@@ -43,12 +43,14 @@ points = ["T1", "T2", "T3", "T4", "T5"]
 
 [device_probes]
 probe = "gpu-kernels"
-# G1 = attention, G2 = KV cache write. Only kernels with usable PTX can carry
-# a device probe; heidtrace kernel-map shows which ones that are on a GPU.
+# "<point> <short name> <kernel>". Only kernels with usable PTX can carry a
+# device probe (heidtrace kernel-map). heidtrace profile kernels <gpu> --write
+# turns this list into probes/gpu-kernels/kernels.def.
 kernels = [
-  "kernel_unified_attention_2d",
-  "kernel_unified_attention_3d",
-  "reshape_and_cache_kernel_flash",
+  "G1 attn2d kernel_unified_attention_2d",
+  "G1 attn3d kernel_unified_attention_3d",
+  "G1 reduce reduce_segments",
+  "G2 cache reshape_and_cache_kernel_flash",
 ]
 # The bpftime agent may live in one process only: offline LLM with
 # VLLM_ENABLE_V1_MULTIPROCESSING=0.
