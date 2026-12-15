@@ -12,7 +12,7 @@ host can read.
 
 | Point | Kernel | What it records | Status |
 |---|---|---|---|
-| G1 | attention (`kernel_unified_attention_2d` and `_3d`; `reduce_segments` later) | start, end, and SM of each thread block; later the sequence it works on | v2 records block time, SM, and launches (not yet run on a GPU); v1 thread exit counts ran on a T4 |
+| G1 | attention (`kernel_unified_attention_2d`, `_3d`, `reduce_segments`) | kernel time per launch, grid, start, end, and SM of each block; later the sequence it works on | v3 ran on a T4 (eager, one process), output unchanged |
 | G2 | KV cache write (`reshape_and_cache_kernel_flash`) | start, end, and SM of each block; later the tokens written per sequence | as G1 |
 
 A kernel can be probed only if its PTX is available when it loads.

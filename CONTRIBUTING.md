@@ -13,8 +13,8 @@ one GPU with one server, so most of the useful work is still ahead of us.
    root. Follow [docs/contributing-a-gpu.md](docs/contributing-a-gpu.md) and
    open a [GPU report](https://github.com/heidelux/heidtrace/issues/new?template=new-result.yml).
 2. **Add a device probe for a new kernel.** `probes/gpu-kernels/` attaches to
-   the vLLM Triton attention and KV-cache kernels (G1, G2). Adding a kernel
-   is four small edits ([probes/gpu-kernels](probes/gpu-kernels/README.md#adding-a-kernel)).
+   the kernels in a GPU profile's `[device_probes] kernels`. Adding a kernel
+   is one line there plus `heidtrace profile kernels <gpu> --write`.
    More kernels (MoE, sampling, FlashInfer) and the rest of
    [docs/roadmap.md](docs/roadmap.md) are the open direction.
 
@@ -28,7 +28,7 @@ these roles needs all the skills of the project.
 | Role | What you would do | What helps | Start with |
 |---|---|---|---|
 | **GPU owner** | run levels 1 to 3 on a GPU we have not seen and send the profile | access to any NVIDIA GPU and a vLLM environment | [docs/contributing-a-gpu.md](docs/contributing-a-gpu.md) |
-| **Kernel probe author** | add device probes for more kernels (MoE, sampling, FlashInfer), or read kernel arguments to map blocks to sequences | eBPF, CUDA or PTX, Triton | [probes/gpu-kernels](probes/gpu-kernels/README.md#adding-a-kernel), roadmap 1 and 2 |
+| **Kernel probe author** | add device probes for more kernels (MoE, sampling, FlashInfer), or read kernel arguments to map blocks to sequences | eBPF, CUDA or PTX, Triton | [probes/gpu-kernels](probes/gpu-kernels/README.md), roadmap 1 and 2 |
 | **Server integrator** | find host points T1 to T5 in another server (SGLang, TensorRT-LLM, llama.cpp) | the server's engine loop and its HTTP streaming path | [docs/probes.md](docs/probes.md), roadmap 4 |
 | **bpftime contributor** | upstream the `cuLaunchKernelEx` hook, CUDA Graph support for device probes, the `import torch` slowdown | C++, bpftime internals | [patches/](patches), [docs/known-issues.md](docs/known-issues.md) |
 | **AMD / ROCm** | a device probe path and a device counter source for AMD GPUs | ROCm, HIP | roadmap 5 |
