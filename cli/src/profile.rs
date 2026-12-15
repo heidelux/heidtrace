@@ -35,10 +35,34 @@ const DESCRIPTIVE: [&str; 3] = ["gpu", "notes", "status"];
 /// How far a GPU got, in order.
 pub const STATES: [&str; 5] = ["new", "mapped", "host", "device", "verified"];
 
-/// The files `profile new` writes, kept in gpus/_template/ so contributors
-/// can also copy them by hand.
-const TEMPLATE_GPU: &str = include_str!("../../gpus/_template/gpu.toml");
-const TEMPLATE_RESULTS: &str = include_str!("../../gpus/_template/results/README.md");
+/// The gpu.toml that `profile new` writes; `[gpu]` is filled from NVML.
+const TEMPLATE_GPU: &str = r#"# heidtrace GPU profile. Everything not set here comes from ../baseline.toml.
+# Override a baseline key only when this GPU needs it, and say why in [notes].
+extends = "baseline"
+
+[gpu]
+name = ""
+arch = "sm_XY"
+sms = 0
+memory_gib = 0
+driver = ""
+
+[status]
+# new, mapped (kernel-map.md), host, device, verified (baseline checks pass)
+state = "new"
+
+[notes]
+
+# Overrides, only what this GPU needs. For example:
+# [server]
+# model = "Qwen/Qwen2.5-7B-Instruct"
+# dtype = "bfloat16"
+# [device_probes]
+# kernels = ["G1 attn2d kernel_unified_attention_2d"]
+"#;
+
+/// Where `profile kernels --write` puts the kernel list, from the repo root.
+const KERNELS_DEF: &str = "probes/gpu-kernels/kernels.def";
 
 pub struct Options {
     pub action: Action,
@@ -58,6 +82,67 @@ pub enum Action {
         collect: bool,
         python: String,
     },
+    Kernels {
+        name: String,
+        write: bool,
+    },
+}
+
+/// One kernel the device probe attaches to: `"G1 attn2d kernel_name"` in
+/// `[device_probes] kernels`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeKernel {
+    pub point: String,
+    pub short: String,
+    pub name: String,
+}
+
+pub fn parse_kernel(s: &str) -> Result<ProbeKernel, String> {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let [point, short, name] = words[..] else {
+        return Err(format!(
+            "device_probes.kernels entry {s:?} is not \"<point> <short> <kernel>\""
+        ));
+    };
+    let ident = |x: &str| {
+        !x.is_empty()
+            && !x.starts_with(|c: char| c.is_ascii_digit())
+            && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if !(point.starts_with('G')
+        && point[1..].chars().all(|c| c.is_ascii_digit())
+        && point.len() > 1)
+    {
+        return Err(format!("{s:?}: the point must be G<number>, like G1"));
+    }
+    if !ident(short) || short.len() > 24 {
+        return Err(format!(
+            "{s:?}: the short name must be a C identifier of at most 24 characters"
+        ));
+    }
+    if name.contains('"') || name.contains('\\') {
+        return Err(format!(
+            "{s:?}: the kernel name may not hold quotes or backslashes"
+        ));
+    }
+    Ok(ProbeKernel {
+        point: point.into(),
+        short: short.into(),
+        name: name.into(),
+    })
+}
+
+/// kernels.def for the gpu-kernels probe.
+pub fn kernels_def(profile: &str, ks: &[ProbeKernel]) -> String {
+    let mut out = format!(
+        "/* SPDX-License-Identifier: GPL-2.0 */\n\
+         /* Kernels the gpu-kernels probe attaches to: K(short name, point, kernel).\n \
+         * Written by `heidtrace profile kernels {profile} --write`. */\n"
+    );
+    for k in ks {
+        out.push_str(&format!("K({}, {}, \"{}\")\n", k.short, k.point, k.name));
+    }
+    out
 }
 
 /// One key of a merged profile and the file it came from.
@@ -90,6 +175,27 @@ impl Profile {
         self.get(key).and_then(Val::as_int)
     }
 
+    /// The kernels of `[device_probes] kernels`.
+    pub fn kernels(&self) -> Result<Vec<ProbeKernel>, String> {
+        let Some(v) = self.get("device_probes.kernels") else {
+            return Ok(Vec::new());
+        };
+        let list = v
+            .as_strs()
+            .ok_or("device_probes.kernels must be a list of strings")?;
+        let ks = list
+            .iter()
+            .map(|s| parse_kernel(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = HashSet::new();
+        for k in &ks {
+            if !seen.insert(k.short.as_str()) {
+                return Err(format!("device_probes.kernels names {} twice", k.short));
+            }
+        }
+        Ok(ks)
+    }
+
     /// Setup keys that differ from the baseline.
     pub fn deviations(&self) -> Vec<&Entry> {
         self.entries
@@ -106,6 +212,9 @@ impl Profile {
             .iter()
             .map(|k| format!("{k} is not a baseline key (a typo?)"))
             .collect();
+        if let Err(e) = self.kernels() {
+            out.push(e);
+        }
         if self.name == BASELINE {
             return out;
         }
@@ -638,10 +747,8 @@ fn new(root: &Path, name: &str, collect: bool, python: &str) -> Result<(), Strin
         }
     }
     let text = fill_template(TEMPLATE_GPU, found.then_some(&gpu));
-    fs::create_dir_all(dir.join("results")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     fs::write(dir.join("gpu.toml"), text).map_err(|e| e.to_string())?;
-    fs::write(dir.join("results").join("README.md"), TEMPLATE_RESULTS)
-        .map_err(|e| e.to_string())?;
     eprintln!("created {}", dir.join("gpu.toml").display());
     if collect {
         crate::doctor::run(crate::doctor::Options {
@@ -678,6 +785,59 @@ fn new(root: &Path, name: &str, collect: bool, python: &str) -> Result<(), Strin
     Ok(())
 }
 
+// --------------------------------------------------------------- kernels --
+
+/// Print the device probe kernels of a profile, check them against its
+/// kernel-map.md, and with `write` put them in probes/gpu-kernels/kernels.def.
+fn kernels(o: &Options, root: &Path, name: &str, write: bool) -> Result<(), String> {
+    let p = load(root, name)?;
+    let ks = p.kernels()?;
+    if ks.is_empty() {
+        return Err(format!("profile {name} has no device_probes.kernels"));
+    }
+    let map = fs::read_to_string(p.dir.join("kernel-map.md")).ok();
+    let (look, color) = look(o);
+    let rows: Vec<Vec<Cell>> = ks
+        .iter()
+        .map(|k| {
+            let from = p
+                .entries
+                .iter()
+                .find(|e| e.key == "device_probes.kernels")
+                .map(|e| e.from.clone())
+                .unwrap_or_default();
+            let mapped = match &map {
+                None => cs("no kernel-map.md", Style::new().fg(Color::DarkGray)),
+                Some(m) if m.contains(&format!("`{}`", k.name)) => {
+                    cs("has PTX", Style::new().fg(Color::Green))
+                }
+                Some(_) => cs("not in the map", Style::new().fg(Color::Yellow)),
+            };
+            vec![c(&k.point), c(&k.short), c(&k.name), mapped, c(from)]
+        })
+        .collect();
+    let mut lines = vec![Line::from(Span::styled(
+        format!("device probe kernels of {name}"),
+        Style::new().add_modifier(Modifier::BOLD),
+    ))];
+    lines.extend(look.grid(
+        &rows,
+        Some(&["point", "short", "kernel", "kernel-map", "from"]),
+        &[false; 5],
+    ));
+    print!("{}", to_ansi(&lines, color));
+    if write {
+        let repo = root.parent().unwrap_or(Path::new("."));
+        let path = repo.join(KERNELS_DEF);
+        fs::write(&path, kernels_def(name, &ks)).map_err(|e| format!("{}: {e}", path.display()))?;
+        eprintln!(
+            "wrote {}; rebuild with make -C probes/gpu-kernels",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn run(o: Options) -> Result<(), String> {
     let root = root(o.gpus.as_deref())?;
     match &o.action {
@@ -688,6 +848,7 @@ pub fn run(o: Options) -> Result<(), String> {
             collect,
             python,
         } => new(&root, name, *collect, python),
+        Action::Kernels { name, write } => kernels(&o, &root, name, *write),
     }
 }
 
@@ -725,8 +886,8 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("loop/gpu.toml"), "extends = \"loop\"\n").unwrap();
-        fs::create_dir_all(dir.join("_template")).unwrap();
-        fs::write(dir.join("_template/gpu.toml"), TEMPLATE_GPU).unwrap();
+        fs::create_dir_all(dir.join("_old")).unwrap();
+        fs::write(dir.join("_old/gpu.toml"), TEMPLATE_GPU).unwrap();
         dir
     }
 
@@ -796,8 +957,8 @@ mod tests {
 
     #[test]
     fn template_is_a_valid_profile() {
-        // The shipped template parses and extends the baseline. tree() holds
-        // a _template folder, which names() must skip (checked in
+        // The template parses and extends the baseline. tree() holds an _old
+        // folder, which names() must skip (checked in
         // merges_over_the_baseline, which owns that directory).
         let doc = crate::toml::parse(TEMPLATE_GPU).unwrap();
         assert_eq!(doc.get("extends"), Some(&Val::Str("baseline".into())));
@@ -816,6 +977,37 @@ mod tests {
         assert_eq!(doc.get("gpu.arch"), Some(&Val::Str("sm_90".into())));
         assert_eq!(doc.get("gpu.sms"), Some(&Val::Int(0)));
         assert_eq!(fill_template(TEMPLATE_GPU, None), TEMPLATE_GPU);
+    }
+
+    #[test]
+    fn device_probe_kernels() {
+        let k = parse_kernel("G1 attn2d kernel_unified_attention_2d").unwrap();
+        assert_eq!((k.point.as_str(), k.short.as_str()), ("G1", "attn2d"));
+        assert!(parse_kernel("attn2d kernel_unified_attention_2d").is_err());
+        assert!(parse_kernel("X1 attn2d k").is_err());
+        assert!(parse_kernel("G1 2d k").is_err());
+        assert!(parse_kernel("G1 a k\"x").is_err());
+        let def = kernels_def("t4", &[k]);
+        assert!(def.contains("K(attn2d, G1, \"kernel_unified_attention_2d\")\n"));
+
+        let root = std::env::temp_dir().join(format!("heidtrace-kernels-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a100")).unwrap();
+        fs::write(
+            root.join("baseline.toml"),
+            "[device_probes]\nkernels = [\"G1 attn2d kernel_unified_attention_2d\", \"G2 cache reshape_and_cache_kernel_flash\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("a100/gpu.toml"),
+            "[gpu]\nname = \"A100\"\narch = \"sm_80\"\n[status]\nstate = \"new\"\n\
+             [device_probes]\nkernels = [\"G1 a k1\", \"G1 a k2\"]\n",
+        )
+        .unwrap();
+        assert_eq!(load(&root, BASELINE).unwrap().kernels().unwrap().len(), 2);
+        let a = load(&root, "a100").unwrap();
+        assert!(a.problems().join("\n").contains("names a twice"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

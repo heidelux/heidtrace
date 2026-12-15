@@ -33,7 +33,8 @@ Usage:
   heidtrace gpu [options]                  live device counters: utilisation, memory, clocks, power, PCIe
   heidtrace kernel-map [paths] [options]   which kernels of the inference stack can carry a device probe
   heidtrace doctor [options]               check this machine for heidtrace and write a report
-  heidtrace profile [list|show|new] [gpu]  GPU profiles: the shared baseline and what each GPU changes
+  heidtrace profile [list|show|new|kernels] [gpu]
+                                           GPU profiles: the shared baseline and what each GPU changes
 
   Trace an inference server (under scripts/run.sh):
   heidtrace top <probe.out> [options]      live view of a trace: engine steps, requests, or GPU kernels
@@ -70,6 +71,8 @@ Options for profile:
   list                 every profile in gpus/ and how it differs from the baseline
   show <gpu>           the merged settings and where each one comes from (--toml prints TOML)
   new <gpu>            create gpus/<gpu>/ for the GPU in this machine
+  kernels <gpu>        the kernels its device probe attaches to, checked against kernel-map.md
+  --write              with kernels: write them to probes/gpu-kernels/kernels.def (then make)
   --collect            with new: also write doctor.md and kernel-map.md into it
   --python PATH        with --collect: the Python of the inference stack
   --gpus DIR           the gpus/ directory (default: found from the current directory)
@@ -127,8 +130,14 @@ Options for top:
   --color, --no-color
                     force colors on or off (default: on in a terminal)
   --frames MS       print one frame per MS of trace time, for recordings
+  Kernel view (gpu-kernels traces):
+  --grep TEXT       list only kernels whose short name, point, or name has every word of TEXT
+  --sort KEY        order, block-time, kernel-time, kernel-p99, launches, or block-p99
+  --total           totals since the probe started instead of rates over the window
+  --summary         read the whole trace, print the totals of every kernel, and exit
 
 Keys in the live view: q quit, p pause, + faster, - slower (replay only).
+Kernel view keys: / search, s sort, up/down select, t window/total, a all details.
 top shows the host view for host-events traces and the kernel view for
 gpu-kernels traces. With a gpu.csv next to the trace (scripts/run.sh records
 one), both add a line with the device counters at the same moment.
@@ -187,6 +196,10 @@ fn top_options(args: &[String]) -> Result<top::Options, String> {
         unicode: false,
         color: None,
         frames: None,
+        grep: String::new(),
+        sort: devprobe::Sort::Order,
+        total: false,
+        summary: false,
     };
     let mut it = args.iter();
     let number = |name: &str, v: Option<&String>| -> Result<f64, String> {
@@ -208,6 +221,16 @@ fn top_options(args: &[String]) -> Result<top::Options, String> {
             "--interval" => o.interval = number("--interval", it.next())?,
             "--window" => o.window = number("--window", it.next())?,
             "--frames" => o.frames = Some(number("--frames", it.next())?),
+            "--grep" => o.grep = it.next().ok_or("--grep needs a value")?.clone(),
+            "--total" => o.total = true,
+            "--summary" => o.summary = true,
+            "--sort" => {
+                let v = it.next().ok_or("--sort needs a value")?;
+                o.sort = devprobe::Sort::parse(v).ok_or_else(|| {
+                    let all: Vec<&str> = devprobe::SORTS.iter().map(|s| s.name()).collect();
+                    format!("--sort takes one of {}", all.join(", "))
+                })?;
+            }
             s if s.starts_with('-') => return Err(format!("unknown option {s}\n\n{USAGE}")),
             s if o.file.as_os_str().is_empty() => o.file = PathBuf::from(s),
             s => return Err(format!("unexpected argument {s}")),
@@ -487,6 +510,7 @@ fn profile_options(args: &[String]) -> Result<profile::Options, String> {
     let mut words: Vec<String> = Vec::new();
     let mut as_toml = false;
     let mut collect = false;
+    let mut write = false;
     let mut python = "python".to_string();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -495,6 +519,7 @@ fn profile_options(args: &[String]) -> Result<profile::Options, String> {
             "--gpus" => o.gpus = Some(PathBuf::from(value()?)),
             "--toml" => as_toml = true,
             "--collect" => collect = true,
+            "--write" => write = true,
             "--python" => python = value()?,
             "--unicode" => o.unicode = true,
             "--color" => o.color = Some(true),
@@ -505,6 +530,10 @@ fn profile_options(args: &[String]) -> Result<profile::Options, String> {
     }
     o.action = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["list"] => profile::Action::List,
+        ["kernels", name] => profile::Action::Kernels {
+            name: name.to_string(),
+            write,
+        },
         ["show", name] => profile::Action::Show {
             name: name.to_string(),
             toml: as_toml,
@@ -516,7 +545,7 @@ fn profile_options(args: &[String]) -> Result<profile::Options, String> {
         },
         _ => {
             return Err(format!(
-                "profile takes list, show <gpu>, or new <gpu>\n\n{USAGE}"
+                "profile takes list, show <gpu>, new <gpu>, or kernels <gpu>\n\n{USAGE}"
             ))
         }
     };

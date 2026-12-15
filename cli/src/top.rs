@@ -38,6 +38,12 @@ pub struct Options {
     /// Print one frame per this many ms of trace time, each after a
     /// `@frame <ns>` line, instead of following the file in real time.
     pub frames: Option<f64>,
+    /// Kernel view: search text, sort order, totals since start, and a
+    /// one-shot summary of the whole trace.
+    pub grep: String,
+    pub sort: crate::devprobe::Sort,
+    pub total: bool,
+    pub summary: bool,
 }
 
 // ------------------------------------------------------------------- state --
@@ -616,6 +622,13 @@ pub fn run(opts: Options) -> Result<(), String> {
             plain: opts.plain,
             unicode: opts.unicode,
             color: opts.color,
+            ui: crate::devprobe::Ui {
+                filter: opts.grep.clone(),
+                sort: opts.sort,
+                total: opts.total,
+                ..crate::devprobe::Ui::default()
+            },
+            summary: opts.summary,
         });
     }
     let mut terminal = if tty { Some(ratatui::init()) } else { None };
