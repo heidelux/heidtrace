@@ -96,14 +96,38 @@ probe on this GPU. `--kernels` lists them, `--grep attention` filters them.
 | Host probes (T1 to T5) on vLLM | **works** on a Tesla T4, eager and CUDA Graph mode: live view, per-step and per-request tables |
 | Device probe v1 (G1 attention, G2 KV cache write) | **ran** inside vLLM's Triton kernels on a T4 with unchanged model output (thread exit counts) |
 | Device probe v2: per-block time, SM, launches | **written, not yet run on a GPU**: block duration histogram, blocks per SM, %globaltimer against the host clock |
-| `gpu`, `kernel-map`, `doctor` | **works** with any NVIDIA driver; so far run on an RTX 3050 laptop GPU (WSL), the T4 run is next |
+| `gpu`, `kernel-map`, `doctor`, `profile` | **works** with any NVIDIA driver; run on the T4 server and an RTX 3050 laptop GPU (WSL) |
 | Per-request GPU time from G1 and G2 | in progress: needs the sequence of each block from the kernel arguments |
 | CUDA Graph mode and `vllm serve` for device probes | not yet: device probes run in one process (`VLLM_ENABLE_V1_MULTIPROCESSING=0`) |
 
-On a Tesla T4 only the Triton kernels can be probed: PyTorch, cuBLAS, and
-vLLM's own CUDA extension ship no PTX that compiles for sm_75. Newer GPUs may
-look very different, which is the first open question
+On a Tesla T4, 600 of about 54,380 kernels in the vLLM environment carry
+usable PTX, but of the kernels vLLM actually runs only the Triton ones do:
+PyTorch, cuBLAS, and vLLM's own CUDA extension ship no PTX that compiles for
+sm_75 ([gpus/tesla-t4/kernel-map.md](gpus/tesla-t4/kernel-map.md)). Newer
+GPUs may look very different, which is the first open question
 ([docs/probes.md](docs/probes.md)).
+
+## Tested GPUs
+
+Every GPU has a profile in [gpus/](gpus/README.md) that extends one shared
+baseline. A row moves right as each level is done.
+
+| GPU | arch | server | model | kernel map | host probes (T) | device probes (G) | profile |
+|---|---|---|---|---|---|---|---|
+| Tesla T4 | sm_75 | vLLM 0.11.0, Triton attention | Qwen2.5-1.5B-Instruct, FP16 | done | eager and CUDA Graph | v1 in eager mode | [tesla-t4](gpus/tesla-t4) |
+
+Not mapped yet, and the GPUs we most want a report from:
+
+| arch | GPUs | what we expect to learn |
+|---|---|---|
+| sm_80 | A100, A30 | whether FlashAttention and cuBLAS carry PTX here |
+| sm_86 | A10, A40, RTX 3090, RTX A6000 | the most common rented and desktop GPUs |
+| sm_89 | L4, L40S, RTX 4090 | Ada, the common inference cards |
+| sm_90 | H100, H200, GH200 | where vLLM's own kernels ship PTX |
+| sm_100, sm_120 | B200, RTX 5090 | Blackwell, where cuBLAS ships its PTX |
+
+`heidtrace profile new <gpu> --collect` fills the first two columns in a few
+minutes. A copy of the empty profile is in [gpus/_template](gpus/_template).
 
 ## What you see
 
@@ -188,11 +212,16 @@ A100, H100, L4, L40S, or Blackwell:
 3. **The real thing:** run the device probes inside the Triton kernels on
    your GPU, and tell us what the block times and SM spread look like.
 
-The step-by-step guide is [docs/contributing-a-gpu.md](docs/contributing-a-gpu.md).
+Every GPU gets its own folder in [gpus/](gpus/README.md) with a profile that
+extends one shared baseline and changes only what that GPU needs, so results
+from different GPUs stay comparable. `heidtrace profile new <gpu> --collect`
+starts one. The step-by-step guide is
+[docs/contributing-a-gpu.md](docs/contributing-a-gpu.md).
 Other inference servers (SGLang, TensorRT-LLM, llama.cpp), probes for more
 kernels (FlashInfer, MoE, sampling), and AMD GPUs are in
-[docs/roadmap.md](docs/roadmap.md). See [CONTRIBUTING.md](CONTRIBUTING.md) to
-get started.
+[docs/roadmap.md](docs/roadmap.md). The kinds of contributors we are looking
+for, and what each one needs to know, are in
+[CONTRIBUTING.md](CONTRIBUTING.md#who-we-are-looking-for).
 
 ## Commands
 
@@ -200,10 +229,11 @@ get started.
 |---|---|
 | `heidtrace gpu` | live device counters from NVML, `--once` for a snapshot, `--csv` to record on the trace clock |
 | `heidtrace kernel-map` | reads the fat binaries of the inference stack and maps which kernels can carry a device probe |
+| `heidtrace profile` | lists the GPU profiles, shows one merged with the baseline, or creates one for this GPU |
 | `heidtrace doctor` | checks the GPU, bpftime build and patch, Python stack, Triton cache, and leftovers; writes a report |
 | `heidtrace top` | live view or `--replay` of a trace, host or kernel view |
 | `heidtrace timeline` | per-step and per-request tables and a report for a host trace |
-| `heidtrace session` | starts vLLM, sends 20 streaming requests in three phases, stops vLLM |
+| `heidtrace session` | starts vLLM, sends 20 streaming requests in three phases, stops vLLM; `--profile <gpu>` takes the settings from a GPU profile |
 | `heidtrace serve` | starts vLLM and keeps it running until Ctrl-C |
 | `heidtrace chat` | sends prompts and prints the answers as they stream |
 | `heidtrace launch-mix` | a known mix of CUDA launches, `--check` compares it with the probe |
@@ -240,6 +270,7 @@ points is in [docs/probes.md](docs/probes.md).
 ## Layout
 
 ```text
+gpus/                   the shared baseline, the profile template, and one folder per GPU
 probes/gpu-kernels/     device probe for G1 and G2: block time, SM, launches
 probes/host-events/     host probes T1 to T5
 probes/launch-count/    launch counter, checked with heidtrace launch-mix
@@ -251,6 +282,7 @@ cli/                    the heidtrace CLI in Rust
   src/devprobe.rs           kernel view of top
   src/top.rs, timeline.rs   host view and tables
   src/doctor.rs             environment report
+  src/profile.rs, toml.rs   GPU profiles over the baseline
 scripts/run.sh          runs one probe around one command, with the safety checks
 docs/                   observation points, event format, results, roadmap, known issues
 ```

@@ -20,6 +20,23 @@ one GPU with one server, so most of the useful work is still ahead of us.
 
 Bug reports and CLI improvements are welcome too.
 
+## Who we are looking for
+
+heidtrace needs more hands than one GPU and one person can give. None of
+these roles needs all the skills of the project.
+
+| Role | What you would do | What helps | Start with |
+|---|---|---|---|
+| **GPU owner** | run levels 1 to 3 on a GPU we have not seen and send the profile | access to any NVIDIA GPU and a vLLM environment | [docs/contributing-a-gpu.md](docs/contributing-a-gpu.md) |
+| **Kernel probe author** | add device probes for more kernels (MoE, sampling, FlashInfer), or read kernel arguments to map blocks to sequences | eBPF, CUDA or PTX, Triton | [probes/gpu-kernels](probes/gpu-kernels/README.md#adding-a-kernel), roadmap 1 and 2 |
+| **Server integrator** | find host points T1 to T5 in another server (SGLang, TensorRT-LLM, llama.cpp) | the server's engine loop and its HTTP streaming path | [docs/probes.md](docs/probes.md), roadmap 4 |
+| **bpftime contributor** | upstream the `cuLaunchKernelEx` hook, CUDA Graph support for device probes, the `import torch` slowdown | C++, bpftime internals | [patches/](patches), [docs/known-issues.md](docs/known-issues.md) |
+| **AMD / ROCm** | a device probe path and a device counter source for AMD GPUs | ROCm, HIP | roadmap 5 |
+| **CLI and views** | Rust, terminal views, reports, tests | Rust | `cli/`, the CI checks below |
+| **Docs and site** | guides, diagrams, and the project site | writing | `docs/`, [heidelux.github.io](https://github.com/heidelux/heidelux.github.io) |
+
+Say in an issue what you want to take on, so work is not done twice.
+
 ## Reporting results
 
 Use the issue templates. For a run, please include the GPU and driver, the
