@@ -30,14 +30,24 @@ A kernel can be probed only if its PTX is available when it loads.
 ### Which kernels can be probed (so far)
 
 Whether a kernel can be probed depends on its PTX being present for the target
-GPU when it loads. On the Tesla T4 (sm_75) the map is:
+GPU when it loads. `heidtrace kernel-map` on the Tesla T4 (sm_75), in the
+Python environment that serves vLLM 0.11, found usable PTX in 7 of 34
+libraries, 600 of about 54,380 kernels
+([gpus/tesla-t4/kernel-map.md](../gpus/tesla-t4/kernel-map.md)):
 
-| Library | PTX in the fatbin | Probe-able on T4 |
-|---|---|---|
-| Triton kernels (attention, KV cache, `reduce_segments`) | yes, in the Triton cache | yes |
-| PyTorch `libtorch_cuda.so` | none | no |
-| cuBLAS / cuBLASLt (GEMM) | sm_120 only (plus one sm_52 kernel) | no |
-| vLLM `_C`, `_moe_C` | sm_89 / sm_90 (plus one sm_52 kernel) | no |
+| Library | PTX in the fatbin | Probe-able on T4 | Used by vLLM inference |
+|---|---|---|---|
+| Triton kernels (attention, KV cache, `reduce_segments`) | sm_75, in the Triton cache | yes, 4 kernels | yes |
+| PyTorch `libtorch_cuda.so` | none | no | yes |
+| cuBLAS / cuBLASLt (GEMM) | sm_120, plus one sm_52 helper kernel | 1 helper kernel | yes, the GEMMs are not probe-able |
+| vLLM `_C`, `_moe_C` | sm_89 / sm_90, plus sm_52 | no | yes |
+| cuSPARSELt, cuSPARSE | sm_52 and older | 454 and 56 kernels | no |
+| torchvision, torchaudio | sm_50 | 46 and 21 kernels | no |
+
+So far, every kernel vLLM runs on a T4 that can carry a device probe is a
+Triton kernel. Older PTX (sm_50, sm_52) is compiled for newer GPUs by the
+driver, which is why some libraries the server never calls show up as
+probe-able.
 
 `heidtrace kernel-map` builds this map for any GPU from the libraries in a
 Python environment and the Triton cache, without the CUDA toolkit. CI maps

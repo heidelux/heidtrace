@@ -41,6 +41,19 @@ and the Python environment you serve from.
    and paste `doctor.md` and `map.md`. If the kernel list is long, attach
    `map.md` as a file.
 
+Or, to send a pull request instead of an issue, let heidtrace make the GPU's
+folder with both reports in it:
+
+```bash
+heidtrace profile new h100-sxm --collect --python /path/to/venv/bin/python
+heidtrace profile list
+```
+
+This creates `gpus/h100-sxm/` with `gpu.toml` (it extends the shared
+baseline), `doctor.md`, `kernel-map.md`, and `results/`. See
+[gpus/README.md](../gpus/README.md) for how profiles work and when to
+override a baseline key.
+
 `kernel-map` reads the libraries; it does not load them or run anything on
 the GPU. `--python /path/to/python` picks another environment, and
 `--arch sm_90` maps for a GPU other than the one in the machine.
@@ -55,12 +68,17 @@ export BPFTIME_SRC=/path/to/bpftime
 export CUDA_VISIBLE_DEVICES=0                 # exactly one GPU
 make -C probes/host-events BPFTIME_SRC=$BPFTIME_SRC
 TARGET_SETS_PRELOAD=1 bash scripts/run.sh host-events out/graph -- \
-    heidtrace session --out out/graph/session --mode graph \
-    --model <a model that fits your GPU>
+    heidtrace session --profile <your-gpu> --out out/graph/session --mode graph
 heidtrace timeline out/graph
 ```
 
-Send `out/graph/analysis/report.md` and the `heidtrace doctor` report. Do not
+`--profile` takes the model, attention backend, and workload from
+`gpus/<your-gpu>/gpu.toml`, which are the baseline's unless the profile
+overrides them. If the baseline model does not fit, override `[server] model`
+in the profile and say why in `[notes]`.
+
+Send `out/graph/analysis/report.md` and the `heidtrace doctor` report, or put
+a short summary in `gpus/<your-gpu>/results/`. Do not
 send `probe.out` unless asked; it can be large.
 
 Expect start-up to take several minutes: `import torch` is slow under the
