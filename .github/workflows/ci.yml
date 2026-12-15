@@ -70,9 +70,14 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           for d in gpus/*/gpu.toml; do
             name=$(basename "$(dirname "$d")")
-            case "$name" in _*) continue ;; esac   # _template is not a profile
+            case "$name" in _*) continue ;; esac   # _* folders are not profiles
             ./heidtrace profile show "$name" --gpus gpus --toml > /dev/null
+            ./heidtrace profile kernels "$name" --gpus gpus --no-color
           done
+          # the committed kernels.def is what the T4 profile writes
+          cp probes/gpu-kernels/kernels.def kernels.def.committed
+          ./heidtrace profile kernels tesla-t4 --gpus gpus --write --no-color > /dev/null
+          diff -u kernels.def.committed probes/gpu-kernels/kernels.def
           { echo "## GPU profiles"; echo '```'; cat profiles.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   probes:
