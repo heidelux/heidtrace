@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
-// Loader for the gpu-kernels device probe. Once per --interval (default 1 s)
-// it reads the GPU maps and prints one line per kernel to stdout:
+// Loader for the gpu-kernels device probe. It prints a header, one
+// `gk-kernel` line per probed kernel, then once per --interval (default 1 s)
+// one `gk` line per kernel with cumulative counters:
 //
-//   gk mono=<ns> real=<ns> k=<kernel> launches=<n> blocks=<n> busy_ns=<n>
-//      skipped=<n> launch_gt=<ns> end_gt=<ns> hist=<b>:<n>,... sm=<id>:<n>,...
+//   gk-format 3
+//   gk-kernel k=<short> point=<G1> name=<kernel>
+//   gk mono=<ns> real=<ns> k=<short> launches= blocks= busy_ns= skipped=
+//      launch_gt= end_gt= spans= span_ns= grid= threads=
+//      hist=<b>:<n>,... khist=<b>:<n>,... sm=<id>:<n>,...
 //
-// Every number is cumulative since the probe started; heidtrace takes the
-// differences. mono is the host CLOCK_MONOTONIC (the trace clock) and real
-// the host CLOCK_REALTIME at the time of the read. launch_gt and end_gt are
-// GPU %globaltimer values, which the driver keeps close to CLOCK_REALTIME, so
-// real ties them to the trace clock. hist and sm list only non-zero entries.
+// mono and real are the host CLOCK_MONOTONIC and CLOCK_REALTIME at the read;
+// launch_gt and end_gt are GPU %globaltimer values. hist (blocks), khist
+// (kernels), and sm list only non-zero entries. heidtrace top reads this.
 #include <signal.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -21,6 +23,14 @@
 #include <bpf/bpf.h>
 #include "gpu_kernels.h"
 #include "./.output/gpu_kernels.skel.h"
+
+static const struct {
+	const char *name, *point, *kernel;
+} kernels[N_KERNELS] = {
+#define K(name, point, kernel) { #name, #point, kernel },
+#include "kernels.def"
+#undef K
+};
 
 static volatile int exiting;
 static void on_sig(int s) { (void)s; exiting = 1; }
@@ -58,7 +68,14 @@ static void print_list(const char *name, int fd, uint32_t base, uint32_t n)
 
 int main(int argc, char **argv)
 {
-	static const char *names[N_KERNELS] = KERNEL_NAMES;
+	static const char *fields[] = {
+		[S_LAUNCHES] = "launches", [S_BLOCKS] = "blocks", [S_BUSY_NS] = "busy_ns",
+		[S_SKIPPED] = "skipped", [S_LAUNCH_GT] = "launch_gt", [S_END_GT] = "end_gt",
+		[S_SPANS] = "spans", [S_SPAN_NS] = "span_ns", [S_GRID] = "grid",
+		[S_THREADS] = "threads",
+	};
+	static const int order[] = { S_LAUNCHES, S_BLOCKS, S_BUSY_NS, S_SKIPPED, S_LAUNCH_GT,
+				     S_END_GT, S_SPANS, S_SPAN_NS, S_GRID, S_THREADS };
 	double interval = 1.0;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--interval") && i + 1 < argc)
@@ -76,9 +93,13 @@ int main(int argc, char **argv)
 	}
 	int stat = bpf_map__fd(s->maps.stat);
 	int hist = bpf_map__fd(s->maps.hist);
+	int khist = bpf_map__fd(s->maps.khist);
 	int sm = bpf_map__fd(s->maps.sm);
 	fprintf(stderr, "ready: gpu_kernels (%d kernels, every %.1f s)\n", N_KERNELS, interval);
-	printf("gk-format 2\n");
+	printf("gk-format 3\n");
+	for (int k = 0; k < N_KERNELS; k++)
+		printf("gk-kernel k=%s point=%s name=%s\n", kernels[k].name, kernels[k].point,
+		       kernels[k].kernel);
 	fflush(stdout);
 
 	struct timespec pause = {
@@ -90,16 +111,13 @@ int main(int argc, char **argv)
 		uint64_t mono = clock_ns(CLOCK_MONOTONIC);
 		uint64_t real = clock_ns(CLOCK_REALTIME);
 		for (uint32_t k = 0; k < N_KERNELS; k++) {
-			uint32_t b = k * N_STATS;
-			printf("gk mono=%lu real=%lu k=%s launches=%lu blocks=%lu busy_ns=%lu skipped=%lu launch_gt=%lu end_gt=%lu",
-			       (unsigned long)mono, (unsigned long)real, names[k],
-			       (unsigned long)read_u64(stat, b + S_LAUNCHES),
-			       (unsigned long)read_u64(stat, b + S_BLOCKS),
-			       (unsigned long)read_u64(stat, b + S_BUSY_NS),
-			       (unsigned long)read_u64(stat, b + S_SKIPPED),
-			       (unsigned long)read_u64(stat, b + S_LAUNCH_GT),
-			       (unsigned long)read_u64(stat, b + S_END_GT));
+			printf("gk mono=%lu real=%lu k=%s", (unsigned long)mono, (unsigned long)real,
+			       kernels[k].name);
+			for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); i++)
+				printf(" %s=%lu", fields[order[i]],
+				       (unsigned long)read_u64(stat, k * N_STATS + order[i]));
 			print_list("hist", hist, k * N_BUCKETS, N_BUCKETS);
+			print_list("khist", khist, k * N_BUCKETS, N_BUCKETS);
 			print_list("sm", sm, k * MAX_SM, MAX_SM);
 			printf("\n");
 		}

@@ -26,6 +26,8 @@ ARCH ?= $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 VMLINUX := $(THIRD_PARTY)/vmlinux/$(ARCH)/vmlinux.h
 INCLUDES := -I$(OUTPUT) -I. -I$(THIRD_PARTY)/libbpf/include/uapi -I$(dir $(VMLINUX))
 CFLAGS := -g -Wall
+BPF_CFLAGS ?=
+EXTRA_DEPS ?=
 ALL_LDFLAGS := $(LDFLAGS) $(EXTRA_LDFLAGS)
 
 # If a conda or micromamba environment is active, libelf and zlib are taken
@@ -78,9 +80,9 @@ $(BPFTOOL): | $(BPFTOOL_OUTPUT)
 	$(Q)$(MAKE) ARCH= CROSS_COMPILE= OUTPUT=$(BPFTOOL_OUTPUT)/ -C $(BPFTOOL_SRC) \
 		    EXTRA_CFLAGS="$(ENV_CFLAGS)" EXTRA_LDFLAGS="$(ENV_LDFLAGS)" bootstrap
 
-$(OUTPUT)/%.bpf.o: %.bpf.c $(APP).h $(LIBBPF_OBJ) $(VMLINUX) | $(OUTPUT) $(BPFTOOL)
+$(OUTPUT)/%.bpf.o: %.bpf.c $(APP).h $(EXTRA_DEPS) $(LIBBPF_OBJ) $(VMLINUX) | $(OUTPUT) $(BPFTOOL)
 	$(call msg,BPF,$@)
-	$(Q)$(CLANG) -g -O2 -target bpf -D__TARGET_ARCH_$(ARCH) \
+	$(Q)$(CLANG) -g -O2 -target bpf $(BPF_CFLAGS) -D__TARGET_ARCH_$(ARCH) \
 		     $(INCLUDES) $(CLANG_BPF_SYS_INCLUDES) \
 		     -c $(filter %.c,$^) -o $(patsubst %.bpf.o,%.tmp.bpf.o,$@)
 	$(Q)$(BPFTOOL) gen object $@ $(patsubst %.bpf.o,%.tmp.bpf.o,$@)
@@ -91,7 +93,7 @@ $(OUTPUT)/%.skel.h: $(OUTPUT)/%.bpf.o | $(OUTPUT) $(BPFTOOL)
 
 $(OUTPUT)/$(APP).o: $(OUTPUT)/$(APP).skel.h
 
-$(OUTPUT)/%.o: %.c $(APP).h | $(OUTPUT)
+$(OUTPUT)/%.o: %.c $(APP).h $(EXTRA_DEPS) | $(OUTPUT)
 	$(call msg,CC,$@)
 	$(Q)$(CC) $(CFLAGS) $(INCLUDES) -c $(filter %.c,$^) -o $@
 

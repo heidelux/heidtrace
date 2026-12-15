@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* Kernels the gpu-kernels probe attaches to: K(short name, point, kernel).
+ * Written by `heidtrace profile kernels tesla-t4 --write`. */
+K(attn2d, G1, "kernel_unified_attention_2d")
+K(attn3d, G1, "kernel_unified_attention_3d")
+K(reduce, G1, "reduce_segments")
+K(cache, G2, "reshape_and_cache_kernel_flash")

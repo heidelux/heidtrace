@@ -29,8 +29,10 @@ for dir in "$ROOT"/probes/*/; do
   out="$dir/.output"
   mkdir -p "$out"
   echo "== $name"
+  # Extra clang flags a probe asks for in its Makefile (BPF_CFLAGS := ...).
+  bpf_cflags=$(sed -n 's/^BPF_CFLAGS *:= *//p' "$dir/Makefile")
   # vmlinux.h from bpftool has anonymous members clang warns about.
-  if clang -g -O2 -Wall -Wno-missing-declarations -target bpf -D__TARGET_ARCH_"$ARCH" \
+  if clang -g -O2 -Wall -Wno-missing-declarations -target bpf $bpf_cflags -D__TARGET_ARCH_"$ARCH" \
        -I"$WORK" -I"$dir" -c "$dir/$app.bpf.c" -o "$out/$app.bpf.o" &&
      "$BPFTOOL" gen skeleton "$out/$app.bpf.o" >"$out/$app.skel.h" &&
      cc -g -Wall -I"$out" -I"$dir" "$dir/$app.c" -o "$WORK/$app" -lbpf -lelf -lz; then
