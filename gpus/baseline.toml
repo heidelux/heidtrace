@@ -1,0 +1,63 @@
+# heidtrace baseline tracing setup.
+#
+# This is the reference every GPU profile in gpus/<gpu>/gpu.toml extends. A
+# profile changes only what its GPU needs; everything else comes from here,
+# so results from different GPUs stay comparable. Change this file only for a
+# reason that holds on every GPU, and note it in the changelog of gpus/README.md.
+#
+# Machine details (which GPU index, allowed GPUs, paths) never go here or in a
+# profile: they come from the environment (CUDA_VISIBLE_DEVICES,
+# HEIDTRACE_ALLOWED_GPUS, BPFTIME_SRC).
+
+[status]
+state = "reference"
+verified_on = "tesla-t4"
+
+[server]
+engine = "vllm"
+engine_version = "0.11.0"
+model = "Qwen/Qwen2.5-1.5B-Instruct"
+dtype = "half"
+max_model_len = 2048
+gpu_memory_utilization = 0.8
+# The device probes attach to the Triton attention kernels.
+attention_backend = "TRITON_ATTN"
+# heidtrace session runs one mode per run: "graph" (CUDA Graphs) or "eager".
+mode = "graph"
+modes = ["eager", "graph"]
+vllm_args = []
+
+[workload]
+# heidtrace session: sequential requests, then a burst, then staggered starts.
+sequential = 4
+burst = 8
+staggered = 8
+stagger_ms = 150
+max_tokens = 32
+# Greedy decoding, so a probe that changes the output shows up.
+temperature = 0.0
+
+[host_probes]
+probe = "host-events"
+points = ["T1", "T2", "T3", "T4", "T5"]
+
+[device_probes]
+probe = "gpu-kernels"
+# G1 = attention, G2 = KV cache write. Only kernels with usable PTX can carry
+# a device probe; heidtrace kernel-map shows which ones that are on a GPU.
+kernels = [
+  "kernel_unified_attention_2d",
+  "kernel_unified_attention_3d",
+  "reshape_and_cache_kernel_flash",
+]
+# The bpftime agent may live in one process only: offline LLM with
+# VLLM_ENABLE_V1_MULTIPROCESSING=0.
+single_process = true
+
+[record]
+gpu_csv_interval = 0.2
+
+[checks]
+# What a run must show before its numbers count.
+token_sum_equals_client_tokens = true
+greedy_output_unchanged = true

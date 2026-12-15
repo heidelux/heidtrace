@@ -1,0 +1,24 @@
+# heidtrace GPU profile. Everything not set here comes from ../baseline.toml.
+# Override a baseline key only when this GPU needs it, and say why in [notes]:
+# every override makes results less comparable with other GPUs.
+extends = "baseline"
+
+[gpu]
+name = "Tesla T4"
+arch = "sm_75"
+sms = 40
+memory_gib = 15
+driver = "595.112.07"
+
+[status]
+# new: profile only. mapped: kernel-map.md and doctor.md are here.
+# host: host probes ran. device: device probes ran. verified: matches the baseline checks.
+state = "verified"
+# One line per level once it ran: "YYYY-MM-DD: what ran and how it went".
+kernel_map = "2026-12-15: 600 of about 54,380 kernels carry usable PTX; of the kernels vLLM runs, only the Triton ones (kernel-map.md)"
+host_probes = "2026-12-10: T1 to T5, eager and graph, token sums match the clients"
+device_probes = "2026-12-11: v1 thread counts in G1 and G2, eager, one process, output unchanged; v2 not run yet"
+
+[notes]
+why = "The reference GPU: the baseline was built and checked here, so nothing is overridden."
+xformers = "XFormers needs compute capability 8.0 for the paged-attention shape, so Triton it is."
