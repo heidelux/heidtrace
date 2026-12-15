@@ -38,6 +38,7 @@ jobs:
     needs: cli
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: heidtrace-linux-x86_64
@@ -62,6 +63,17 @@ jobs:
           done
           grep -q "kernels can carry a device probe" map-sm_90.md
           { echo "## kernel-map on nvidia-curand-cu12"; cat map-sm_75.md map-sm_90.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: GPU profiles load, extend the baseline, and have no unknown keys
+        run: |
+          # profile list exits with an error when any profile has a problem
+          ./heidtrace profile list --gpus gpus --no-color | tee profiles.txt
+          test "${PIPESTATUS[0]}" -eq 0
+          for d in gpus/*/gpu.toml; do
+            name=$(basename "$(dirname "$d")")
+            case "$name" in _*) continue ;; esac   # _template is not a profile
+            ./heidtrace profile show "$name" --gpus gpus --toml > /dev/null
+          done
+          { echo "## GPU profiles"; echo '```'; cat profiles.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   probes:
     name: Probes compile (clang BPF, bpftool skeleton, loaders)
