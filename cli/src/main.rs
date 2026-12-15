@@ -13,10 +13,12 @@ mod json;
 mod kernel_map;
 mod launch_mix;
 mod nvml;
+mod profile;
 mod serve;
 mod session;
 mod startup;
 mod timeline;
+mod toml;
 mod top;
 mod view;
 
@@ -31,6 +33,7 @@ Usage:
   heidtrace gpu [options]                  live device counters: utilisation, memory, clocks, power, PCIe
   heidtrace kernel-map [paths] [options]   which kernels of the inference stack can carry a device probe
   heidtrace doctor [options]               check this machine for heidtrace and write a report
+  heidtrace profile [list|show|new] [gpu]  GPU profiles: the shared baseline and what each GPU changes
 
   Trace an inference server (under scripts/run.sh):
   heidtrace top <probe.out> [options]      live view of a trace: engine steps, requests, or GPU kernels
@@ -63,6 +66,14 @@ Options for kernel-map:
   --grep TEXT          list only kernels whose name contains TEXT
   --markdown FILE      also write the map as Markdown, for an issue or the docs
 
+Options for profile:
+  list                 every profile in gpus/ and how it differs from the baseline
+  show <gpu>           the merged settings and where each one comes from (--toml prints TOML)
+  new <gpu>            create gpus/<gpu>/ for the GPU in this machine
+  --collect            with new: also write doctor.md and kernel-map.md into it
+  --python PATH        with --collect: the Python of the inference stack
+  --gpus DIR           the gpus/ directory (default: found from the current directory)
+
 Options for doctor:
   --python PATH        Python of the inference stack (default python)
   --markdown FILE      also write the report as Markdown
@@ -78,6 +89,8 @@ Options for session:
   --max-tokens N       output tokens, +8 per staggered request (default 32)
   --start-timeout S    seconds to wait for vLLM (default 900)
   --vllm-arg ARG       extra argument for vllm serve, can be repeated
+  --profile GPU        start from gpus/<GPU>: model, dtype, attention backend, workload
+  --gpus DIR           the gpus/ directory for --profile
   The session writes vllm.log, requests.json, and marks.json to --out.
   Under a probe, run it with TARGET_SETS_PRELOAD=1 so only vLLM gets the agent.
 
@@ -144,6 +157,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("launch-mix") => launch_mix::run(launch_mix_options(&args[1..])?),
         Some("startup") => startup::run(startup_options(&args[1..])?),
         Some("gpu") => gpu::run(gpu_options(&args[1..])?),
+        Some("profile") => profile::run(profile_options(&args[1..])?),
         Some("doctor") => doctor::run(doctor_options(&args[1..])?),
         Some("kernel-map") => kernel_map::run(kernel_map_options(&args[1..])?),
         Some("timeline") => match &args[1..] {
@@ -207,6 +221,21 @@ fn top_options(args: &[String]) -> Result<top::Options, String> {
 
 fn session_options(args: &[String]) -> Result<session::Options, String> {
     let mut o = session::Options::default();
+    // A profile sets the defaults; the other options override it.
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .map(|i| {
+                args.get(i + 1)
+                    .cloned()
+                    .ok_or(format!("{name} needs a value"))
+            })
+            .transpose()
+    };
+    if let Some(name) = flag("--profile")? {
+        let root = profile::root(flag("--gpus")?.map(PathBuf::from).as_deref())?;
+        profile::apply(&profile::load(&root, &name)?, &mut o)?;
+    }
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -230,6 +259,9 @@ fn session_options(args: &[String]) -> Result<session::Options, String> {
             "--max-tokens" => o.max_tokens = int(value()?)? as u32,
             "--start-timeout" => o.start_timeout = int(value()?)?,
             "--vllm-arg" => o.vllm_args.push(value()?),
+            "--profile" | "--gpus" => {
+                value()?;
+            }
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
         }
     }
@@ -248,6 +280,8 @@ fn serve_options(args: &[String]) -> Result<serve::Options, String> {
         port: s.port,
         start_timeout: s.start_timeout,
         vllm_args: s.vllm_args,
+        server: s.server,
+        profile: s.profile,
     })
 }
 
@@ -440,5 +474,51 @@ fn doctor_options(args: &[String]) -> Result<doctor::Options, String> {
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
         }
     }
+    Ok(o)
+}
+
+fn profile_options(args: &[String]) -> Result<profile::Options, String> {
+    let mut o = profile::Options {
+        action: profile::Action::List,
+        gpus: None,
+        unicode: false,
+        color: None,
+    };
+    let mut words: Vec<String> = Vec::new();
+    let mut as_toml = false;
+    let mut collect = false;
+    let mut python = "python".to_string();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--gpus" => o.gpus = Some(PathBuf::from(value()?)),
+            "--toml" => as_toml = true,
+            "--collect" => collect = true,
+            "--python" => python = value()?,
+            "--unicode" => o.unicode = true,
+            "--color" => o.color = Some(true),
+            "--no-color" => o.color = Some(false),
+            s if s.starts_with("--") => return Err(format!("unknown option {s}\n\n{USAGE}")),
+            s => words.push(s.to_string()),
+        }
+    }
+    o.action = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] | ["list"] => profile::Action::List,
+        ["show", name] => profile::Action::Show {
+            name: name.to_string(),
+            toml: as_toml,
+        },
+        ["new", name] => profile::Action::New {
+            name: name.to_string(),
+            collect,
+            python,
+        },
+        _ => {
+            return Err(format!(
+                "profile takes list, show <gpu>, or new <gpu>\n\n{USAGE}"
+            ))
+        }
+    };
     Ok(o)
 }

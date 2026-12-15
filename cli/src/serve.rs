@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::json::quote;
-use crate::session::{self, now, Vllm};
+use crate::session::{self, now, Server, Vllm};
 
 pub struct Options {
     pub out: PathBuf,
@@ -19,6 +19,9 @@ pub struct Options {
     pub port: u16,
     pub start_timeout: u64,
     pub vllm_args: Vec<String>,
+    pub server: Server,
+    /// The GPU profile the settings came from, recorded in marks.json.
+    pub profile: Option<String>,
 }
 
 pub fn run(o: Options) -> Result<(), String> {
@@ -33,9 +36,13 @@ pub fn run(o: Options) -> Result<(), String> {
         port: o.port,
         start_timeout: o.start_timeout,
         args: &o.vllm_args,
+        server: &o.server,
     };
 
     let mut marks: Vec<(&str, String)> = vec![("mode", quote(&o.mode)), ("model", quote(&o.model))];
+    if let Some(p) = &o.profile {
+        marks.push(("profile", quote(p)));
+    }
     marks.push(("t_launch_ns", now().to_string()));
     let started = Instant::now();
     let mut child = session::start_vllm(&v)?;

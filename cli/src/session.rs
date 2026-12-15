@@ -40,6 +40,9 @@ pub struct Options {
     pub max_tokens: u32,
     pub start_timeout: u64,
     pub vllm_args: Vec<String>,
+    pub server: Server,
+    /// The GPU profile the settings came from, recorded in marks.json.
+    pub profile: Option<String>,
 }
 
 impl Default for Options {
@@ -56,6 +59,30 @@ impl Default for Options {
             max_tokens: 32,
             start_timeout: 900,
             vllm_args: Vec::new(),
+            server: Server::default(),
+            profile: None,
+        }
+    }
+}
+
+/// vLLM engine settings that a GPU profile may change. The defaults are the
+/// baseline on the Tesla T4.
+#[derive(Clone, Debug)]
+pub struct Server {
+    pub dtype: String,
+    pub max_model_len: u32,
+    pub gpu_memory_utilization: f64,
+    /// Exported as VLLM_ATTENTION_BACKEND when set.
+    pub attention_backend: Option<String>,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Server {
+            dtype: "half".into(),
+            max_model_len: 2048,
+            gpu_memory_utilization: 0.80,
+            attention_backend: None,
         }
     }
 }
@@ -422,31 +449,33 @@ pub struct Vllm<'a> {
     pub port: u16,
     pub start_timeout: u64,
     pub args: &'a [String],
+    pub server: &'a Server,
 }
 
 pub fn start_vllm(o: &Vllm) -> Result<Child, String> {
     let log = File::create(o.out.join("vllm.log")).map_err(|e| e.to_string())?;
+    let s = o.server;
     let mut cmd = Command::new("vllm");
-    cmd.args([
-        "serve",
-        o.model,
-        "--dtype",
-        "half",
-        "--max-model-len",
-        "2048",
-    ])
-    .args([
-        "--gpu-memory-utilization",
-        "0.80",
-        "--port",
-        &o.port.to_string(),
-    ]);
+    cmd.args(["serve", o.model, "--dtype", &s.dtype])
+        .args(["--max-model-len", &s.max_model_len.to_string()])
+        .args([
+            "--gpu-memory-utilization",
+            &s.gpu_memory_utilization.to_string(),
+        ])
+        .args(["--port", &o.port.to_string()]);
     if o.mode == "eager" {
         cmd.arg("--enforce-eager");
     }
     cmd.args(o.args);
     if std::env::var_os("VLLM_NO_USAGE_STATS").is_none() {
         cmd.env("VLLM_NO_USAGE_STATS", "1");
+    }
+    // The device probes attach to the Triton attention kernels, so a profile
+    // pins the backend. An explicit VLLM_ATTENTION_BACKEND still wins.
+    if let Some(b) = &s.attention_backend {
+        if std::env::var_os("VLLM_ATTENTION_BACKEND").is_none() {
+            cmd.env("VLLM_ATTENTION_BACKEND", b);
+        }
     }
     // Only vLLM gets the bpftime agent; scripts/run.sh passes it here with
     // TARGET_SETS_PRELOAD=1.
@@ -521,9 +550,13 @@ pub fn run(o: Options) -> Result<(), String> {
         port: o.port,
         start_timeout: o.start_timeout,
         args: &o.vllm_args,
+        server: &o.server,
     };
 
     let mut marks: Vec<(&str, String)> = vec![("mode", quote(&o.mode)), ("model", quote(&o.model))];
+    if let Some(p) = &o.profile {
+        marks.push(("profile", quote(p)));
+    }
     marks.push(("t_launch_ns", now().to_string()));
     let t_launch = Instant::now();
     let mut child = start_vllm(&v)?;
